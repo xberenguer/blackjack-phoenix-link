@@ -58,11 +58,21 @@ jobs:
       - name: Confirm clean source checkouts
         if: steps.sources.outputs.build == 'true'
         run: python3 tools/release-plan.py checkouts "$RUNNER_TEMP/receipt/plan.json" sources/phoenix sources/blackjack
-      - name: Install pinned firmware tools
+      - name: Install PlatformIO, esptool and FFmpeg
         if: steps.sources.outputs.build == 'true'
         run: |
           python3 -m venv "$RUNNER_TEMP/bundle-tools"
           "$RUNNER_TEMP/bundle-tools/bin/python" -m pip install platformio==6.1.19 esptool==4.9.0 Pillow==11.3.0
+          if ! command -v ffmpeg; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffmpeg -version | sed -n '1p'
+      - name: Install pinned Xtensa Rust
+        if: steps.sources.outputs.build == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
           curl --fail --location --silent --show-error --retry 3 \
             https://github.com/esp-rs/espup/releases/download/v0.19.0/espup-x86_64-unknown-linux-gnu \
             --output "$RUNNER_TEMP/espup"
@@ -81,11 +91,6 @@ jobs:
             cp -a "$RUNNER_TEMP/rust-src-nightly/rust-src/lib/rustlib/src/rust/library/." "$rust_library/"
           fi
           test -d "$rust_library/vendor"
-          if ! command -v ffmpeg; then
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends ffmpeg
-          fi
-          ffmpeg -version | sed -n '1p'
       - name: Compile both games and check the actual linked firmware
         if: steps.sources.outputs.build == 'true'
         run: |
