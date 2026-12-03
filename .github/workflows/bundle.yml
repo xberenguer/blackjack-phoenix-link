@@ -1,0 +1,23 @@
+name: Verify published firmware
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and check the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          gh release download "$RELEASE_TAG" --pattern "sticks3-dual-boot-${RELEASE_TAG}.zip" --pattern SHA256SUMS --dir release
+          cd release
+          sha256sum -c SHA256SUMS
+          python3 ../tools/package-sticks3.py verify "sticks3-dual-boot-${RELEASE_TAG}.zip"
