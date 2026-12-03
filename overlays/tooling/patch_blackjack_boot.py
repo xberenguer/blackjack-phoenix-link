@@ -57,7 +57,10 @@ def transform(text: str) -> str:
     boot_stage("Next reset returns to launcher");
 ''')
     audio = '    boot_stage("audio DMA initialized");\n'
-    return replace_once(text, audio, audio + '''    loading::draw((&mut *snapshot).try_into().expect("snapshot size"), 100);
-    panel.present(snapshot, false, || {});
+    return replace_once(text, audio, audio + '''    {
+        let frame: &mut [u16; WIDTH * HEIGHT] = (&mut *snapshot).try_into().expect("snapshot size");
+        loading::draw(frame, 100);
+        panel.present(frame, false, || {});
+    }
     boot_stage("loading 100: ready");
 ''')
