@@ -1,11 +1,19 @@
 name: Rebuild StickS3 dual boot
-run-name: ${{ inputs.publish && 'Build and publish StickS3 dual boot' || 'Verify a StickS3 dual-boot build' }}
+run-name: ${{ (github.event_name == 'push' || inputs.publish) && 'Build and publish StickS3 dual boot' || 'Verify a StickS3 dual-boot build' }}
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'overlays/**'
+      - '!overlays/README.md'
+      - 'tools/**'
+      - 'media/selector.png'
+      - '.github/workflows/rebuild.yml'
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish a verified bundle when either game changed
+        description: Publish a verified bundle when the games or build inputs changed
         type: boolean
         default: true
 
@@ -28,6 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Test release selection and packaging
         run: python3 -m unittest discover -s tests
@@ -35,7 +44,7 @@ jobs:
         id: sources
         env:
           GH_TOKEN: ${{ github.token }}
-          PUBLISH: ${{ inputs.publish }}
+          PUBLISH: ${{ github.event_name == 'push' || inputs.publish }}
         run: |
           options=()
           if [[ "$PUBLISH" == 'false' ]]; then options+=(--force-build); fi
@@ -58,11 +67,11 @@ jobs:
       - name: Confirm clean source checkouts
         if: steps.sources.outputs.build == 'true'
         run: python3 tools/release-plan.py checkouts "$RUNNER_TEMP/receipt/plan.json" sources/phoenix sources/blackjack
-      - name: Install PlatformIO, esptool and FFmpeg
+      - name: Install component build tools
         if: steps.sources.outputs.build == 'true'
         run: |
           python3 -m venv "$RUNNER_TEMP/bundle-tools"
-          "$RUNNER_TEMP/bundle-tools/bin/python" -m pip install platformio==6.1.19 esptool==4.9.0 Pillow==11.3.0
+          "$RUNNER_TEMP/bundle-tools/bin/python" -m pip install platformio==6.1.19 esptool==4.9.0 Pillow==11.3.0 zopfli==0.4.3
           if ! command -v ffmpeg; then
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends ffmpeg
@@ -124,7 +133,7 @@ jobs:
 
   publish:
     needs: bundle
-    if: inputs.publish && needs.bundle.outputs.build == 'true'
+    if: (github.event_name == 'push' || inputs.publish) && needs.bundle.outputs.build == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     permissions:
@@ -171,10 +180,13 @@ jobs:
   notify-flasher:
     needs: [bundle, publish]
     if: >-
-      ${{ !cancelled() && inputs.publish && needs.bundle.result == 'success' &&
-          (needs.publish.result == 'success' || (needs.publish.result == 'skipped' && needs.bundle.outputs.build == 'false')) }}
+      ${{ !cancelled() && needs.bundle.result == 'success' &&
+          ((github.event_name == 'push' || inputs.publish) && needs.publish.result == 'success' ||
+           (github.event_name == 'workflow_dispatch' && inputs.publish &&
+            needs.publish.result == 'skipped' && needs.bundle.outputs.build == 'false')) }}
     uses: xberenguer/website/.github/workflows/notify-flasher.yml@main
     with:
       app-client-id: ${{ vars.FLASHER_DISPATCH_APP_CLIENT_ID }}
+      published-tag: ${{ github.event_name == 'push' && needs.bundle.outputs.tag || '' }}
     secrets:
       FLASHER_DISPATCH_APP_KEY: ${{ secrets.FLASHER_DISPATCH_APP_KEY }}

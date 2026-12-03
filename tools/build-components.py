@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Compile compact StickS3 components from two external exact source checkouts.
 
-Never opens serial, flashes, pushes, or edits either source checkout. Generated
-arrays/asset banks exist only in the isolated work tree, never in this overlay.
+Never opens serial, flashes, pushes, or edits either source checkout. The game
+asset banks are generated from the exact inputs in the isolated work tree.
 """
 from __future__ import annotations
 
@@ -29,6 +29,10 @@ SELECTOR_SHA = "4d0c8f7c613a2b037aebf34593914813b846dcba3105748891ad0461ee402a20
 FLAC_COMMIT = "09e1d68709127b32e74c0029e04198df6ee0b4b2"
 FLAC_SHA = "bd569c910a7c465e481fd50af84e2871e81e2154e30ac510d98f953cc0d5a546"
 FLAC_URL = f"https://raw.githubusercontent.com/mackron/dr_libs/{FLAC_COMMIT}/dr_flac.h"
+ROM_PRELOAD_BANKS = {
+    "sprites.bin": "5a4aefe3ba89e10b419cc55ca24547adcd089a2779405d893823e84d7199c8e6",
+    "fonts.bin": "4d6f2aae8613c6a2e8db828ef36e9ff6a7b83441f6a44d5f19e99f9dc2ca65fc",
+}
 SKIP = {".git", ".pio", ".build", "build", "build-waveshare175c", "__pycache__", "target", ".vendor"}
 
 
@@ -83,8 +87,12 @@ def validate_guards(name, source, boot_preferences=False):
         path = source / relative
         require(path.is_file() and not path.is_symlink(), f"Missing or linked {name} overlay input {relative}")
     results = contextual_results(name, source, guards)
-    if boot_preferences and name == "phoenix":
-        patch_phoenix_boot_preferences(results["src/ui.cpp"].decode())
+    if name == "phoenix":
+        patch_phoenix_start(results["src/main.cpp"].decode())
+        patch_phoenix_audio_start(results["src/audio_music.cpp"].decode())
+        patch_phoenix_ui_start(results["src/ui.cpp"].decode())
+        if boot_preferences:
+            patch_phoenix_boot_preferences(results["src/ui.cpp"].decode())
     return guards
 
 
@@ -131,8 +139,21 @@ def load_script(path):
     return module
 
 
-def patch_boot(text, boot_preferences):
-    return load_script(OVERLAYS / "tooling/patch_blackjack_boot.py").transform(text, boot_preferences)
+def qualify_rom_preload(source, boot_preferences):
+    if not boot_preferences:
+        return False
+    return all((source / "assets" / name).is_file() and digest(source / "assets" / name) == expected
+               for name, expected in ROM_PRELOAD_BANKS.items())
+
+
+def patch_boot(text, boot_preferences, preload_banks=False):
+    overlay = load_script(OVERLAYS / "tooling/patch_blackjack_boot.py")
+    result = overlay.transform(text, boot_preferences)
+    if boot_preferences:
+        result = overlay.overlap_panel_startup(result)
+    if preload_banks:
+        result = overlay.schedule_rom_preload(result)
+    return result
 
 
 def patch_phoenix_boot_preferences(text):
@@ -160,13 +181,28 @@ def configure_blackjack_features(source, boot_preferences):
     firmware.write_text(firmware_text)
 
 
-def apply_unified(name, source, boot_preferences):
+def apply_unified(name, source, boot_preferences, preload_banks=False):
     guards = validate_guards(name, source)
     for relative, result in contextual_results(name, source, guards).items():
         (source / relative).write_bytes(result)
-    if name == "blackjack":
+    if name == "phoenix":
+        for relative, transform in (("main.cpp", patch_phoenix_start),
+                                    ("audio_music.cpp", patch_phoenix_audio_start),
+                                    ("ui.cpp", patch_phoenix_ui_start)):
+            path = source / "src" / relative
+            path.write_text(transform(path.read_text()))
+    else:
         main = source / "firmware/src/main.rs"
-        main.write_text(patch_boot(main.read_text(), boot_preferences))
+        main.write_text(patch_boot(main.read_text(), boot_preferences, preload_banks))
+        if boot_preferences:
+            usb = source / "firmware/src/usb.rs"
+            panel = source / "firmware/src/panel.rs"
+            overlay = load_script(OVERLAYS / "tooling/patch_blackjack_boot.py")
+            usb.write_text(overlay.transform_usb(usb.read_text()))
+            panel.write_text(overlay.transform_panel_schedule(panel.read_text()))
+            if preload_banks:
+                banks = source / "src/assets.rs"
+                banks.write_text(overlay.transform_packed_banks(banks.read_text()))
         configure_blackjack_features(source, boot_preferences)
     additions = OVERLAYS / name / "add"
     for path in additions.rglob("*"):
@@ -177,6 +213,121 @@ def apply_unified(name, source, boot_preferences):
             require(not target.exists(), f"Overlay addition would replace an upstream file: {target.name}")
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(path, target)
+
+
+def patch_phoenix_start(code):
+    header = '#include "dual_launcher.h"\n'
+    palette = '  const auto blackjackTheme = rollBlackjackTheme();\n'
+    launch = "  launchGame(blackjackTheme);\n"
+    ready = "  uiFrame();\n  reportStatus();\n"
+    status = "void reportStatus() {\n"
+    output = r'''#if defined(COIN_SAMPLER_PACKED)
+  const auto coinTiming = coin_sampler::packedTiming();
+  char cacheProbe[190];
+  std::snprintf(cacheProbe, sizeof(cacheProbe), ",\"coinDecodeUs\":{\"allocate\":%u,\"inflate\":%u,\"maps\":%u,\"texels\":%u,\"verify\":%u}",
+      unsigned(coinTiming.allocateUs), unsigned(coinTiming.inflateUs), unsigned(coinTiming.mapsUs),
+      unsigned(coinTiming.texelsUs), unsigned(coinTiming.verifyUs));
+  line += cacheProbe;
+#endif
+  line += String(",\"bootUs\":{\"first\":") + phoenixBootUs(PhoenixBootStage::First)
+      + ",\"banks\":" + phoenixBootUs(PhoenixBootStage::Banks) + ",\"game\":" + phoenixBootUs(PhoenixBootStage::Game)
+      + ",\"audio\":" + phoenixBootUs(PhoenixBootStage::Audio) + ",\"effects\":" + phoenixBootUs(PhoenixBootStage::Effects)
+      + ",\"ready\":" + phoenixBootUs(PhoenixBootStage::Ready) + "}";
+'''
+    # Keep the existing status command and release fields usable after startup.
+    status_anchor = code[code.index(status):].split("\n", 3)
+    require(status_anchor[1].strip().startswith("String line"), "Unexpected Phoenix status formatter")
+    status_prefix = status_anchor[0] + "\n" + status_anchor[1] + "\n"
+    edits = (
+        (header, header + '''#include "dual_assets.h"
+#include "audio_cues.h"
+#include "coin_sampler.h"
+#if defined(DUAL_BOOT_PREFERENCES)
+#include "boot_preference.h"
+#endif
+'''),
+        (palette, palette + '''#if defined(DUAL_BOOT_PREFERENCES)
+  if (boot_preference::selection() == boot_preference::Mode::Phoenix)
+    dual_assets::startAudioPreparation();
+#endif
+'''),
+        ("  if (usbOutput.length() + line.length() + 1 > 4096) { ++usbQueueDrops; return; }\n",
+         "  if (usbOutput.length() + line.length() + 1 > 8192) { ++usbQueueDrops; return; }\n"),
+        (launch, launch + "  showPhoenixLoading();\n  dual_assets::preparePrimary();\n  reportPhoenixBootStage(PhoenixBootStage::Banks);\n"),
+        ("  const bool fresh125=uiInitFresh(outcomeRandom125);\n",
+         "  const bool fresh125=uiInitFresh(outcomeRandom125);\n  reportPhoenixBootStage(PhoenixBootStage::Game);\n"),
+        ("  audioInit(false);\n  uiLoading(2);\n",
+         "  audioInit(false);\n  reportPhoenixBootStage(PhoenixBootStage::Audio);\n"
+         "  finishPhoenixCoinPreparation();\n  uiLoading(2);\n"),
+        ("  uiPrepareEffects();\n  uiLoading(3);\n",
+         "  uiPrepareEffects();\n  reportPhoenixBootStage(PhoenixBootStage::Effects);\n"
+         "  dual_assets::finishPreparation();\n  audioRegisterReferenceCues();\n  uiLoading(3);\n"),
+        (ready, "  uiFrame();\n  reportPhoenixBootStage(PhoenixBootStage::Ready);\n  reportStatus();\n"),
+        (status_prefix, status_prefix + output),
+    )
+    for anchor, replacement in edits:
+        require(code.count(anchor) == 1, f"Unexpected Phoenix startup hook: {anchor.strip()}")
+        code = code.replace(anchor, replacement)
+    return code
+
+
+def patch_phoenix_audio_start(code):
+    edits = [
+        ("#include <esp_partition.h>\n", '#include <esp_partition.h>\n#include "dual_assets.h"\n#include "dual_launcher.h"\n'),
+        ("bool twinSourceAvailable39(){\n", "bool twinSourceAvailable39(){\n if(!dual_assets::allPrepared())return false;\n"),
+    ]
+    for name in ("Award", "Completion"):
+        source = name.lower()
+        allocate = f"heap_caps_malloc({source}_cache::storageBytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)"
+        edits.extend((
+            (f"bool prepare{name}Cache(){{", f"bool prepare{name}Cache(int16_t* reservation){{"),
+            (f"auto* block=static_cast<int16_t*>({allocate});",
+             f"auto* block=reservation?reservation:static_cast<int16_t*>({allocate});"),
+        ))
+    edits.append((" prepareCompletionCache();\n prepareAwardCache();\n", """
+ // Secure both existing audio caches before coin work can allocate PSRAM.
+ const unsigned caps=MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT;
+ auto* completion=collectedSourceReady&&!completionBlock?
+     static_cast<int16_t*>(heap_caps_malloc(completion_cache::storageBytes,caps)):nullptr;
+ auto* award=awardSourceReady&&!awardBlock?
+     static_cast<int16_t*>(heap_caps_malloc(award_cache::storageBytes,caps)):nullptr;
+ if(completion&&award)startPhoenixCoinPreparation();
+ prepareCompletionCache(completion);
+ prepareAwardCache(award);
+"""))
+    for anchor, replacement in edits:
+        require(code.count(anchor) == 1, f"Unexpected Phoenix audio startup hook: {anchor.strip()}")
+        code = code.replace(anchor, replacement)
+    return code
+
+
+def patch_phoenix_ui_start(code):
+    anchor = ("bool uiPrepareEffects(){preparePickupSamples();const bool ready=prepareEffectFrames();"
+              "const bool titleReady=major_material153::init();if(!coin_sampler::info().ready){"
+              "const uint32_t begin=micros();coin_sampler::prepare();coinMapsBuildUs=micros()-begin;}"
+              "return ready&&titleReady;}")
+    replacement = ("void uiPrepareCoinSampling(){if(!coin_sampler::info().ready){"
+                   "const uint32_t begin=micros();coin_sampler::prepare();coinMapsBuildUs=micros()-begin;}}\n"
+                   "bool uiPrepareEffects(){preparePickupSamples();const bool ready=prepareEffectFrames();"
+                   "const bool titleReady=major_material153::init();uiPrepareCoinSampling();return ready&&titleReady;}")
+    require(code.count(anchor) == 1, "Unexpected Phoenix coin preparation hook")
+    code = code.replace(anchor, replacement)
+    anchor = "#ifndef UI_HOST_TEST\n  audioRegisterReferenceCues();\n#endif\n"
+    require(code.count(anchor) == 1 and code.count("audioRegisterReferenceCues();") == 1,
+            "Unexpected Phoenix reference cue registration")
+    code = code.replace(anchor, "")
+    loading = "void uiLoading(uint8_t prepared){\n if(!initialized)return;\n rasterScene(millis());\n"
+    fill = " fill(87,72,66*std::min<unsigned>(prepared,3)/3,4,0xff6e);\n"
+    require(code.count(loading) == 1 and code.count(fill) == 1, "Unexpected Phoenix loading frame layout")
+    return code.replace(loading, """void uiLoading(uint8_t prepared){
+ if(!initialized)return;
+ if(prepared>1){
+  // Stage one already drew the backdrop and track. Update only the fill.
+  M5.Display.fillRect(87,72,66*std::min<unsigned>(prepared,3)/3,4,0xff6e);
+  return;
+ }
+ rasterScene(millis());
+""")
 
 
 def boot_preference_map_prefix():
@@ -218,13 +369,19 @@ def configure_phoenix(path, *, dual):
     ini = path / "platformio.ini"
     text = ini.read_text()
     require("platform = espressif32@6.12.0" in text, "Unreviewed PlatformIO platform")
-    post = "    post:scripts/merge_firmware.py\n"
-    require(text.count(post) == 1, "Upstream merge hook drift")
-    # The suite packages raw read-only asset partitions; never build SPIFFS or
-    # invoke upstream standalone image merging as a side effect of compilation.
-    ini.write_text(text.replace(post, "", 1))
     if dual:
+        # This flag works around a classic ESP32 revision 1 erratum. The
+        # pinned ESP32-S3 SDK implements its own cache/interrupt mitigation.
+        boards = re.findall(r"(?m)^board[ \t]*=[ \t]*(\S+)[ \t]*$", text)
+        workaround = "    -mfix-esp32-psram-cache-issue\n"
+        if boards == ["esp32-s3-devkitc-1"] and text.count(workaround) == 1:
+            ini.write_text(text.replace(workaround, "", 1))
         shutil.copy2(OVERLAYS / "common/partitions.csv", path / "partitions-offline.csv")
+    else:
+        post = "    post:scripts/merge_firmware.py\n"
+        require(text.count(post) == 1, "Upstream merge hook drift")
+        # Build the stock reference ELF without standalone image merging.
+        ini.write_text(text.replace(post, "", 1))
 
 
 def pack_blackjack_banks(blackjack):
@@ -371,11 +528,20 @@ def main(argv=None):
     require(args.jobs > 0, "jobs must be positive")
     phoenix_source, blackjack_source = source_roots(args.phoenix_source, args.blackjack_source)
     boot_preferences = "dual-boot-preferences" in tomllib.loads((blackjack_source / "Cargo.toml").read_text())["features"]
-    for name, source in (("phoenix", phoenix_source), ("blackjack", blackjack_source)):
-        validate_guards(name, source, boot_preferences)
-    patch_boot((blackjack_source / "firmware/src/main.rs").read_text(), boot_preferences)
+    preload_banks = qualify_rom_preload(blackjack_source, boot_preferences)
+    validate_guards("phoenix", phoenix_source, boot_preferences)
+    blackjack_guards = validate_guards("blackjack", blackjack_source)
+    patch_boot((blackjack_source / "firmware/src/main.rs").read_text(), boot_preferences, preload_banks)
+    if boot_preferences:
+        overlay = load_script(OVERLAYS / "tooling/patch_blackjack_boot.py")
+        overlay.transform_usb((blackjack_source / "firmware/src/usb.rs").read_text())
+        overlay.transform_panel_schedule((blackjack_source / "firmware/src/panel.rs").read_text())
+        if preload_banks:
+            banks = contextual_results("blackjack", blackjack_source, blackjack_guards)["src/assets.rs"]
+            overlay.transform_packed_banks(banks.decode())
     proof = {"schema_version": 1, "source_versions": versions(phoenix_source, blackjack_source), "source_commits": {"phoenix": git_commit(args.phoenix_source), "blackjack": git_commit(args.blackjack_source)}, "overlay_inputs": fingerprint(OVERLAYS), "builder_sha256": digest(__file__), "decoder_dependency": {"commit": FLAC_COMMIT, "url": FLAC_URL, "sha256": FLAC_SHA}}
     proof["boot_preferences"] = boot_preferences
+    proof["blackjack_scheduled_rom_preload"] = preload_banks
     proof["phoenix_source_assets"] = source_asset_identity(phoenix_source)
     if args.plan:
         print(json.dumps(proof, indent=2, sort_keys=True))
@@ -409,8 +575,10 @@ def main(argv=None):
         require(stock_elf.is_file(), "Stock source compilation did not produce its reference ELF")
         proof["stock_phoenix_elf_sha256"] = digest(stock_elf)
     apply_unified("phoenix", phoenix, boot_preferences)
-    shutil.copy2(OVERLAYS / "common/partitions.csv", phoenix / "partitions-offline.csv")
-    apply_unified("blackjack", blackjack, boot_preferences)
+    coin_cache = load_script(OVERLAYS / "tooling/install_phoenix_coin_cache.py")
+    proof["phoenix_coin_sampler"] = coin_cache.install(phoenix)
+    configure_phoenix(phoenix, dual=True)
+    apply_unified("blackjack", blackjack, boot_preferences, preload_banks)
     shutil.copy2(OVERLAYS / "common/partitions.csv", blackjack / "firmware/partitions.csv")
     if boot_preferences:
         enable_boot_preferences(phoenix, blackjack)

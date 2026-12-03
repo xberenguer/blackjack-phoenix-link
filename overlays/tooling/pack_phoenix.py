@@ -6,6 +6,7 @@ import subprocess
 import sys
 import zlib
 from pathlib import Path
+from zopfli import zlib as zopfli_zlib
 
 original, target, elf, nm = map(Path, sys.argv[1:])
 image = elf.read_bytes()
@@ -49,7 +50,10 @@ def pack(file, name, scoping, kind, scalar_bytes):
             input=packed
         )
     else:
-        packed = zlib.compress(contents, 9)
+        # Both streams use the same firmware decoder. Keep the shorter
+        # checked encoding to leave room for the exact coin sampling cache.
+        packed = min((zlib.compress(contents, 9),
+                      zopfli_zlib.compress(contents, numiterations=5)), key=len)
         restored = zlib.decompress(packed)
     assert restored == contents and len(packed) < len(contents), symbol_name
     index = len(assets)
@@ -110,6 +114,7 @@ with (target / "dual_asset_data.inc").open("w") as output:
         output.write("};\n")
     output.write("const PackedAsset packed_assets[] = {\n")
     for index, (_, _, length, flac) in enumerate(assets):
-        output.write(f"  {{asset_{index}, sizeof(asset_{index}), {length}, {str(flac).lower()}}},\n")
+        group = "Audio" if flac else "Graphics"
+        output.write(f"  {{asset_{index}, sizeof(asset_{index}), {length}, Group::{group}}},\n")
     output.write("};\n")
 print("Packed Phoenix arrays:", len(assets), "savings:", sum(length - len(data) for _, data, length, _ in assets))

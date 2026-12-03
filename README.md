@@ -24,7 +24,7 @@ Use an **M5Stack StickS3 (K150, 8 MB)** and a USB data cable. The first install 
 
 Each release contains the launcher, both games, and a manifest with the exact build hashes and flash addresses. The two games are maintained in their own repositories. [Blackjack Trainer](https://github.com/xberenguer/blackjack-trainer) · [Phoenix Link: Confucius Say](https://github.com/xberenguer/phoenix-link-confucius-say)
 
-The combined firmware has its own version. When either game publishes a stable release, the [bundle workflow](.github/workflows/rebuild.yml) rebuilds both games from the published source tags. A new bundle is published after the package and flash layout pass verification. The browser flasher then picks up the new release.
+The combined firmware has its own version. When either game publishes a stable release or the dual-boot build changes, the [bundle workflow](.github/workflows/rebuild.yml) rebuilds both games from the published source tags. After the package and flash layout pass verification, the browser flasher picks up the new release.
 
 ## Credits
 

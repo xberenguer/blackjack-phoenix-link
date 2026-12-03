@@ -2,6 +2,7 @@
 #include "boot_preference_journal.h"
 
 #include <esp_flash.h>
+#include <esp_ota_ops.h>
 
 namespace boot_preference {
 namespace {
@@ -48,7 +49,25 @@ Mode selection() {
 
 bool setSelection(Mode mode) {
     DeviceFlash flash;
-    return enabled && exactDualLayout() && save(flash, mode);
+    if (!enabled || !exactDualLayout() || !save(flash, mode)) return false;
+    // The confirmed preference is durable even if a subsequent OTA operation
+    // loses power. Either app can repair its boot target on the next startup.
+    selectBootTarget(mode);
+    return true;
+}
+
+bool selectBootTarget(Mode mode) {
+    if (!enabled) return false;
+    const bool blackjack = mode == Mode::Blackjack;
+    const auto* target = esp_partition_find_first(ESP_PARTITION_TYPE_APP,
+        blackjack ? ESP_PARTITION_SUBTYPE_APP_OTA_0 : ESP_PARTITION_SUBTYPE_APP_FACTORY,
+        blackjack ? "blackjack" : "dual_menu");
+    const auto* assigned = esp_ota_get_boot_partition();
+    if (!target || target->address != (blackjack ? 0x410000u : 0x10000u)) return false;
+    if (assigned && assigned->address == target->address) return true;
+    if (esp_ota_set_boot_partition(target) != ESP_OK) return false;
+    assigned = esp_ota_get_boot_partition();
+    return assigned && assigned->address == target->address;
 }
 
 }  // namespace boot_preference

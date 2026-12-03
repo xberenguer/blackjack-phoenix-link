@@ -8,4 +8,5 @@ void initialize();
 bool available();
 Mode selection();
 bool setSelection(Mode mode);
+bool selectBootTarget(Mode mode);
 }

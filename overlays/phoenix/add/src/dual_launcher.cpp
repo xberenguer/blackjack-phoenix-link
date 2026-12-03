@@ -7,14 +7,28 @@
 #include "platform_entropy125.h"
 #include <M5Unified.h>
 #include <driver/usb_serial_jtag.h>
+#include <esp_heap_caps.h>
 #include <esp_ota_ops.h>
+#include <freertos/semphr.h>
 #include <hal/usb_serial_jtag_ll.h>
 #include <rom/miniz.h>
+#include <cstdio>
 #include <cstring>
+
+void uiPrepareCoinSampling();
 
 namespace {
 #include "dual_launcher_frames.inc"
 constexpr size_t frameBytes = 240 * 135 * sizeof(uint16_t);
+uint32_t bootTimes[6]{};
+StaticSemaphore_t coinSignal;
+SemaphoreHandle_t coinReady = nullptr;
+
+void prepareCoins(void* done) {
+    uiPrepareCoinSampling();
+    xSemaphoreGive(static_cast<SemaphoreHandle_t>(done));
+    vTaskDelete(nullptr);
+}
 
 enum class Action { None, Switch, Play, Status, Theme };
 
@@ -82,9 +96,13 @@ void showBlackjackLoading() {
 }
 
 void startBlackjack(BlackjackTheme theme) {
+#ifdef DUAL_BOOT_PREFERENCES
+    if (boot_preference::selectBootTarget(boot_preference::Mode::Blackjack)) {
+#else
     const auto* target = esp_partition_find_first(
         ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, "blackjack");
     if (target && esp_ota_set_boot_partition(target) == ESP_OK) {
+#endif
         store_blackjack_theme(theme.felt, theme.back);
         showBlackjackLoading();
         esp_restart();
@@ -93,6 +111,10 @@ void startBlackjack(BlackjackTheme theme) {
 }
 
 BlackjackTheme rollBlackjackTheme() {
+#ifdef DUAL_BOOT_PREFERENCES
+    boot_preference::initialize();
+    if (boot_preference::selection() == boot_preference::Mode::Phoenix) return {1, 2};
+#endif
     const auto entropy = platform_entropy125::nativeHooks();
     if (!entropy.acquire(entropy.context)) return {1, 2};
     BlackjackTheme theme{1, 2};
@@ -114,9 +136,9 @@ void launchGame(BlackjackTheme theme) {
     clear_blackjack_theme();
     M5.Display.setBrightness(220);
 #ifdef DUAL_BOOT_PREFERENCES
-    boot_preference::initialize();
     if (boot_preference::available()) reportLine("DUAL PREFS DBP1\n");
     const auto choice = boot_preference::selection();
+    if (choice != boot_preference::Mode::Blackjack) boot_preference::selectBootTarget(choice);
     if (choice == boot_preference::Mode::Phoenix) return;
     if (choice == boot_preference::Mode::Blackjack) startBlackjack(theme);
 #endif
@@ -179,3 +201,50 @@ void launchGame(BlackjackTheme theme) {
         M5.Display.drawString("Blackjack unavailable", 120, 121);
     }
 }
+
+void showPhoenixLoading() {
+    M5.Display.startWrite();
+    M5.Display.fillScreen(0x0923);
+    M5.Display.setTextDatum(textdatum_t::middle_center);
+    M5.Display.setTextColor(0xff6e);
+    M5.Display.drawString("LOADING", 120, 60);
+    M5.Display.drawRect(86, 71, 68, 6, 0xe585);
+    M5.Display.fillRect(87, 72, 8, 4, 0xff6e);
+    M5.Display.endWrite();
+    M5.Display.waitDisplay();
+    reportPhoenixBootStage(PhoenixBootStage::First);
+}
+
+void startPhoenixCoinPreparation() {
+    constexpr unsigned coinStackBytes = 4096;
+    // Leave room for the existing music worker and FreeRTOS bookkeeping.
+    constexpr unsigned internalReserve = 12288;
+    if (coinReady || heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
+            < coinStackBytes + internalReserve) return;
+    coinReady = xSemaphoreCreateBinaryStatic(&coinSignal);
+    if (xTaskCreatePinnedToCore(prepareCoins, "dual_coins", coinStackBytes, coinReady,
+            uxTaskPriorityGet(nullptr), nullptr, 1 - xPortGetCoreID()) != pdPASS) {
+        vSemaphoreDelete(coinReady);
+        coinReady = nullptr;
+    }
+}
+
+void finishPhoenixCoinPreparation() {
+    if (!coinReady) return;
+    xSemaphoreTake(coinReady, portMAX_DELAY);
+    vSemaphoreDelete(coinReady);
+    coinReady = nullptr;
+}
+
+void reportPhoenixBootStage(PhoenixBootStage stage) {
+    constexpr const char* stages[] = {"first frame", "assets prepared", "game initialized",
+                                      "audio initialized", "effects prepared", "ready"};
+    const auto step = size_t(stage);
+    bootTimes[step] = micros();
+    char message[72];
+    std::snprintf(message, sizeof(message), "DUAL PHOENIX %s t_us=%lu\n", stages[step],
+                  static_cast<unsigned long>(bootTimes[step]));
+    reportLine(message);
+}
+
+uint32_t phoenixBootUs(PhoenixBootStage stage) { return bootTimes[size_t(stage)]; }

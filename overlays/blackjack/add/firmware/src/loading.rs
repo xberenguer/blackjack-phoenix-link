@@ -14,6 +14,7 @@ const BACKGROUND: u16 = 0x0863;
 const TEXT: u16 = 0xde7d;
 const TRACK: u16 = 0x2947;
 const PROGRESS: u16 = 0xb7d2;
+pub(super) const BAR: [usize; 4] = [66, 76, 108, 6];
 
 pub(super) fn draw(frame: &mut [u16; WIDTH * HEIGHT], percent: usize) {
     frame.fill(BACKGROUND);
@@ -30,10 +31,15 @@ pub(super) fn draw(frame: &mut [u16; WIDTH * HEIGHT], percent: usize) {
             }
         }
     }
-    let filled = 108 * percent / 100;
-    for line in 76..82 {
-        let start = line * WIDTH + 66;
-        frame[start..start + 108].fill(TRACK);
+    update_bar(frame, percent);
+}
+
+pub(super) fn update_bar(frame: &mut [u16; WIDTH * HEIGHT], percent: usize) {
+    let [x, y, width, height] = BAR;
+    let filled = width * percent / 100;
+    for line in y..y + height {
+        let start = line * WIDTH + x;
+        frame[start..start + width].fill(TRACK);
         frame[start..start + filled].fill(PROGRESS);
     }
 }

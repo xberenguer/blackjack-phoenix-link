@@ -18,6 +18,10 @@ from pathlib import Path
 
 
 BUNDLE = "xberenguer/blackjack-phoenix-link"
+BUNDLE_BUILD_PATHS = (
+    "overlays", ":(exclude)overlays/README.md", "tools",
+    "media/selector.png", ".github/workflows/rebuild.yml",
+)
 COMPONENTS = {
     "phoenix": ("xberenguer/phoenix-link-confucius-say", "firmware"),
     "blackjack": ("xberenguer/blackjack-trainer", "native"),
@@ -172,11 +176,27 @@ def same_components(previous, current):
     return files == {"launcher-phoenix.bin": current["phoenix"]["tag"][1:], "blackjack.bin": current["blackjack"]["tag"][1:]}
 
 
-def resolve(github, commit, force=False, wait=0):
+def bundle_inputs_changed(previous, current, directory=None):
+    require(COMMIT.fullmatch(previous) and COMMIT.fullmatch(current), "Invalid bundle build revision")
+    if previous == current:
+        return False
+    directory = directory or Path(__file__).resolve().parents[1]
+    result = subprocess.run(["git", "-C", directory, "diff", "--quiet", previous, current, "--",
+                             *BUNDLE_BUILD_PATHS], capture_output=True, text=True)
+    require(result.returncode in (0, 1), "Could not compare the published and current bundle build inputs")
+    return result.returncode == 1
+
+
+def resolve(github, commit, force=False, wait=0, build_changed=bundle_inputs_changed):
     require(COMMIT.fullmatch(commit), "Invalid bundle checkout commit")
     relevant = published_sources(github, wait)
     previous = stable_release(github, BUNDLE)
-    unchanged = same_components(last_bundle(github, previous), relevant)
+    manifest = last_bundle(github, previous)
+    unchanged = same_components(manifest, relevant)
+    if unchanged and not force:
+        previous_commit = (manifest["sources"]["bundle_commit"] if "sources" in manifest
+                           else tag_commit(github, BUNDLE, previous["tag_name"]))
+        unchanged = not build_changed(previous_commit, commit)
     known = {previous["tag_name"]}
     if force or not unchanged:
         known.update(row["name"] for row in github.pages(BUNDLE, "tags"))
@@ -212,7 +232,7 @@ def emit(path, plan):
                 out.write(f"{key}={value}\n")
     for game, source in plan["provenance"]["components"].items():
         print(f"{game}: {source['tag']} at {source['commit']}")
-    print("Candidate " + plan["tag"] if plan["build"] else "Latest bundle already contains both published game versions.")
+    print("Candidate " + plan["tag"] if plan["build"] else "Latest bundle already matches both games and the build inputs.")
 
 
 def main():

@@ -40,7 +40,7 @@ void drawDualBoot(){
   const int y=43+int(i)*17;
   if(dualBootItem==i)fill(23,y-1,194,13,0x2a86);
   text(choices[i],31,y,10,dualBootItem==i?BRIGHT:WHITE);
-  if(dualBootSaved==i)text("ACTIVE",194,y+2,6,BRIGHT,1);
+  if(dualBootSaved==i)text("ACTIVE",207,y,10,BRIGHT,2);
  }
  text(*statusLine?statusLine:"GREY NEXT   BLUE SAVE",120,121,6,BRIGHT,1);
 }

@@ -4,6 +4,8 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import subprocess
+import tempfile
 import unittest
 import zipfile
 
@@ -70,8 +72,45 @@ class GitHubFixture:
 class ReleasePlanTests(unittest.TestCase):
     def test_unchanged_sources_skip_and_dry_run_builds(self):
         github = GitHubFixture()
-        self.assertFalse(plan.resolve(github, "a" * 40)["build"])
+        self.assertFalse(plan.resolve(github, "a" * 40, build_changed=lambda *_: False)["build"])
         self.assertTrue(plan.resolve(github, "a" * 40, force=True)["build"])
+
+    def test_against_published_build_revision_only_firmware_input_changes_rebuild(self):
+        github = GitHubFixture()
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+
+            def git(*args):
+                return subprocess.check_output(["git", "-C", directory, *args], text=True).strip()
+
+            def commit(message):
+                git("add", ".")
+                git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                    "commit", "--quiet", "-m", message)
+                return git("rev-parse", "HEAD")
+
+            git("init", "--quiet")
+            overlays = directory / "overlays"
+            overlays.mkdir()
+            (overlays / "launcher.cpp").write_text("Old boot route\n")
+            published = commit("First checked bundle")
+            (overlays / "README.md").write_text("Explain the launcher\n")
+            docs_only = commit("Docs update")
+            (overlays / "launcher.cpp").write_text("Updated boot route\n")
+            updated = commit("Change launcher code")
+            github.sha[plan.BUNDLE] = published
+
+            def changed(before, after):
+                return plan.bundle_inputs_changed(before, after, directory)
+
+            self.assertFalse(plan.resolve(github, published, build_changed=changed)["build"])
+            self.assertFalse(plan.resolve(github, docs_only, build_changed=changed)["build"])
+            candidate = plan.resolve(github, updated, build_changed=changed)
+            self.assertTrue(candidate["build"])
+            self.assertEqual(candidate["tag"], "v0.1.1")
+            self.assertEqual(candidate["provenance"]["bundle_commit"], updated)
+            github.sha[plan.BUNDLE] = updated
+            self.assertFalse(plan.resolve(github, updated, build_changed=changed)["build"])
 
     def test_any_changed_game_allocates_next_numeric_version(self):
         for github in [GitHubFixture(blackjack="v0.12.12"), GitHubFixture(phoenix="v0.2.180")]:
@@ -99,7 +138,7 @@ class ReleasePlanTests(unittest.TestCase):
             plan.guard(github, candidate, "a" * 40)
 
     def test_provenance_matches_fixed_game_repositories_and_stable_tag_grammar(self):
-        candidate = plan.resolve(GitHubFixture(), "a" * 40)["provenance"]
+        candidate = plan.resolve(GitHubFixture(), "a" * 40, build_changed=lambda *_: False)["provenance"]
         candidate["components"]["blackjack"]["tag"] = "v0.12.12-alpha"
         with self.assertRaisesRegex(ValueError, "Invalid published source identity for blackjack"):
             package.validate_sources(candidate)
