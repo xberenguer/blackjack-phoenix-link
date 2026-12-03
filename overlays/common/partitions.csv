@@ -1,0 +1,10 @@
+# StickS3 dual-game layout. Retain NVS and both Blackjack save journals.
+# Name,   Type, SubType, Offset,  Size, Flags
+nvs,      data, nvs,     0x9000,  0x5000,
+otadata,  data, ota,     0xe000,  0x2000,
+dual_menu,    app,  factory, 0x10000, 0x400000,
+blackjack,    app,  ota_0,   0x410000,0x206000,
+featuremusic, data, 0x42,    0x616000,0x126000,
+featureatlas, data, 0x43,    0x73c000,0x31000,
+rustresume,   data, 0x41,    0x770000,0x80000,
+rustsave,     data, 0x40,    0x7f0000,0x2000,

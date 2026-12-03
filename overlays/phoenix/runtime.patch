@@ -1,0 +1,165 @@
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -21,6 +21,7 @@
+ #include "game_black_tap.h"
+ #include "entry_art.h"
+ #include "collect_art.h"
++#include "dual_launcher.h"
+ 
+ namespace {
+ constexpr uint32_t kHoldMs = 850;
+@@ -530,6 +531,7 @@
+ 
+ void setup() {
+   const bool seeded125=outcomeRandom125.initialize(platform_entropy125::Source::callback,&entropySource125);
++  const auto blackjackTheme = rollBlackjackTheme();
+   auto config = M5.config();
+   // Keep Arduino HWCDC uninitialized: exactly one ISR owns USB Serial/JTAG.
+   config.serial_baudrate = 0;
+@@ -555,6 +557,7 @@
+   M5.Display.setRotation(1);
+   M5.BtnA.setDebounceThresh(30);
+   M5.BtnB.setDebounceThresh(30);
++  launchGame(blackjackTheme);
+   const bool profile125=platform_entropy125::pinnedSdk&&M5.getBoard()==m5::board_t::board_M5StickS3&&
+     !config.internal_mic&&!config.internal_imu&&!config.internal_rtc&&!config.external_imu&&!config.external_rtc&&!config.external_spk;
+   const bool qualified125=entropySource125.qualifyRuntime(profile125);
+--- a/src/ui.cpp
++++ b/src/ui.cpp
+@@ -2,6 +2,8 @@
+ #include "build_version.h"
+ #include "phoenix_engine.h"
+ #include "cabinet_profile.h"
++#include "dual_assets.h"
++#include <optional>
+ #include "static_grand_table.h"
+ #include "return_selector86.h"
+ #include "math_runtime_identity.h"
+@@ -1094,7 +1096,11 @@
+  alignas(fire_field::Flow) unsigned char fieldStorage[sizeof(fire_field::Flow)];
+  const auto* field=cached?nullptr:new(fieldStorage)fire_field::Flow(effect_frames::sample(elapsed),&fireWorkspace);
+  float fringe[W];for(int x=0;x<W;++x)fringe[x]=.038f*std::sin(x*.13f+elapsed*.011f)+.022f*std::sin(x*.31f-elapsed*.019f);
+- for(int y=0;y<H;++y){for(int x=0;x<W;++x){
++ for(int y=0;y<H;++y){
++  // The combined image keeps only a small PSRAM headroom. Reuse each
++  // deformation row on the uncached path without altering pixel samples.
++  const auto row=field ? std::optional{field->row(fireY[y])} : std::nullopt;
++  for(int x=0;x<W;++x){
+    // Independent footage shows fire passing over the header, footer and
+    // outer reel edges. Only ordinary reel symbols retain viewport clipping.
+    uint16_t flame=0;unsigned alpha=255;
+@@ -1102,10 +1108,10 @@
+    else {
+     // Break up the departing edge with moving tongues and the fire's own
+     // luminance, rather than clearing the screen with a horizontal crop bar.
+-    if(t>=.65f){flame=cached?source[y*W+x]:field->pixel(fireX[x],fireY[y]);
++    if(t>=.65f){flame=cached?source[y*W+x]:row->pixel(fireX[x]);
+      alpha=fire_alpha::leaving(fireHeight[y]-depart+fringe[x]+(fireHeat[(flame>>5)&63]-.5f)*.05f);}
+    }
+-   if(t<.65f)flame=cached?source[y*W+x]:field->pixel(fireX[x],fireY[y]);
++   if(t<.65f)flame=cached?source[y*W+x]:row->pixel(fireX[x]);
+    if(alpha)dot(x,y,flame,alpha);
+  }}
+  if(field)field->~Flow();
+--- a/src/audio_music.cpp
++++ b/src/audio_music.cpp
+@@ -1,7 +1,7 @@
+ #include "audio_music.h"
+ #ifdef ARDUINO
+ #include <M5Unified.h>
+-#include <SPIFFS.h>
++#include <esp_partition.h>
+ #include <esp_heap_caps.h>
+ #include <mbedtls/sha256.h>
+ #include <atomic>
+@@ -41,7 +41,14 @@
+ std::atomic<uint32_t> queuedFrames{0},loops{0},retries{0},underruns{0};
+ std::atomic<uint32_t> maxPumpUs{0},maxWrapUs{0};
+ std::atomic<uint32_t> rangeBegin{0},rangeEnd{0};
+-uint8_t* compressed=nullptr;uint32_t fileBytes=0;
++const uint8_t* compressed=nullptr;uint32_t fileBytes=0;
++spi_flash_mmap_handle_t musicMapping=0;
++
++void releaseMusicMapping(){
++ if(compressed)spi_flash_munmap(musicMapping);
++ compressed=nullptr;
++ fileBytes=0;
++}
+ bool holdIndexMatches=false;
+ int16_t* completionBlock=nullptr;uint32_t completionFNV=0;
+ int16_t* awardBlock=nullptr;uint32_t awardFNV=0;
+@@ -228,10 +235,14 @@
+  if(ready)return true;
+  // Never format storage on boot. A missing/mismatched asset disables music
+  // while the local game and financial checkpoint continue normally.
+- if(!SPIFFS.begin(false))return false;auto file=SPIFFS.open("/feature_music.mp3","r");if(!file||file.size()!=music_asset::bytes)return false;
+- compressed=static_cast<uint8_t*>(heap_caps_malloc(music_asset::bytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));if(!compressed)return false;
+- size_t read=0;while(read<music_asset::bytes){const size_t n=file.read(compressed+read,music_asset::bytes-read);if(!n)break;read+=n;}file.close();
+- uint8_t hash[32];if(read!=music_asset::bytes||mbedtls_sha256_ret(compressed,read,hash,0)||memcmp(hash,music_asset::sha256,32)||!stream.init(compressed,read)||!stream.setLoopRegion(feature_music::loopBeginFrame,feature_music::loopEndFrame)){stream.close();heap_caps_free(compressed);compressed=nullptr;return false;}
++ const auto* partition=esp_partition_find_first(
++     ESP_PARTITION_TYPE_DATA, esp_partition_subtype_t(0x42), "featuremusic");
++ const void* mapped=nullptr;
++ const size_t read=music_asset::bytes;
++ if(!partition||partition->size<read||
++     esp_partition_mmap(partition,0,read,SPI_FLASH_MMAP_DATA,&mapped,&musicMapping)!=ESP_OK)return false;
++ compressed=static_cast<const uint8_t*>(mapped);
++ uint8_t hash[32];if(mbedtls_sha256_ret(compressed,read,hash,0)||memcmp(hash,music_asset::sha256,32)||!stream.init(compressed,read)||!stream.setLoopRegion(feature_music::loopBeginFrame,feature_music::loopEndFrame)){stream.close();releaseMusicMapping();return false;}
+  // A stale generated index must never seek into a different encoded file.
+  // The verified legacy path remains available if its identity does not match.
+  holdIndexMatches=read==music_seek::sourceBytes&&!memcmp(hash,music_seek::sha256,32);if(holdIndexMatches)stream.setLoopSeekPoint(music_seek::loopPoint);
+@@ -242,9 +253,9 @@
+  // independent finite voice can keep its tail while Hold music restarts.
+  prepareCompletionCache();
+  prepareAwardCache();
+- if(!configure(FeatureMusicPart::Hold)){stream.close();heap_caps_free(compressed);compressed=nullptr;fileBytes=0;return false;}
++ if(!configure(FeatureMusicPart::Hold)){stream.close();releaseMusicMapping();return false;}
+  M5.Speaker.setChannelVolume(kChannel,0);
+- if(xTaskCreatePinnedToCore(worker,"phoenix-music",8192,nullptr,2,nullptr,0)!=pdPASS){stream.close();heap_caps_free(compressed);compressed=nullptr;fileBytes=0;return false;}
++ if(xTaskCreatePinnedToCore(worker,"phoenix-music",8192,nullptr,2,nullptr,0)!=pdPASS){stream.close();releaseMusicMapping();return false;}
+  ready=true;return true;
+ }
+ namespace {
+--- a/src/phoenix_art.cpp
++++ b/src/phoenix_art.cpp
+@@ -5,7 +5,7 @@
+ #include "phoenix_asset.h"
+ #include "phoenix_alpha_spans.h"
+ #ifdef ESP32S3
+-#include <SPIFFS.h>
++#include <esp_partition.h>
+ #include <esp_heap_caps.h>
+ #include <esp32s3/rom/miniz.h>
+ #else
+@@ -64,26 +64,20 @@
+ }
+ uint8_t* readSource(){
+ #ifdef ESP32S3
+- // Never format. Both graphics and music use this existing read-only FS;
+- // Arduino SPIFFS.begin(false) safely returns true when already mounted.
+- if(!SPIFFS.begin(false))return nullptr;
+- auto file=SPIFFS.open(phoenix_asset::file,"r");if(!file||file.size()!=phoenix_asset::compressedBytes)return nullptr;
++ const auto* partition=esp_partition_find_first(
++     ESP_PARTITION_TYPE_DATA, esp_partition_subtype_t(0x43), "featureatlas");
++ if(!partition||partition->size<phoenix_asset::compressedBytes)return nullptr;
++ auto* data=static_cast<uint8_t*>(allocate(phoenix_asset::compressedBytes));
++ if(data&&esp_partition_read(partition,0,data,phoenix_asset::compressedBytes)==ESP_OK)
++   sourceReadBytes=phoenix_asset::compressedBytes;
+ #else
+  auto* file=std::fopen("firmware/data/phoenix_atlas.zlib","rb");if(!file)return nullptr;
+  if(std::fseek(file,0,SEEK_END)||std::ftell(file)!=long(phoenix_asset::compressedBytes)||std::fseek(file,0,SEEK_SET)){std::fclose(file);return nullptr;}
+-#endif
+  auto* data=static_cast<uint8_t*>(allocate(phoenix_asset::compressedBytes));
+  if(data)while(sourceReadBytes<phoenix_asset::compressedBytes){
+-#ifdef ESP32S3
+-  const size_t n=file.read(data+sourceReadBytes,phoenix_asset::compressedBytes-sourceReadBytes);
+-#else
+   const size_t n=std::fread(data+sourceReadBytes,1,phoenix_asset::compressedBytes-sourceReadBytes,file);
+-#endif
+   if(!n)break;sourceReadBytes+=n;
+  }
+-#ifdef ESP32S3
+- file.close();
+-#else
+  std::fclose(file);
+ #endif
+  if(data&&sourceReadBytes==phoenix_asset::compressedBytes)sourceReadHash=checksum(data,sourceReadBytes);

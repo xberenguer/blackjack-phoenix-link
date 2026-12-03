@@ -1,0 +1,176 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -8,6 +8,7 @@
+ [features]
+ validation = []
+ device-firmware = []
++packed-banks = []
+ 
+ [lib]
+ path = "src/lib.rs"
+--- a/firmware/Cargo.toml
++++ b/firmware/Cargo.toml
+@@ -7,7 +7,7 @@
+ 
+ [features]
+ default=["sticks3"]
+-sticks3=[]
++sticks3=["stardust-blackjack/packed-banks"]
+ waveshare175c=[]
+ 
+ [[bin]]
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,5 +1,5 @@
+ #![no_std]
+-#![forbid(unsafe_code)]
++#![deny(unsafe_code)]
+ #[cfg(test)]
+ extern crate std;
+ 
+--- a/src/assets.rs
++++ b/src/assets.rs
+@@ -1,7 +1,57 @@
+ //! Portable little-endian bitmap/font/PCM data; no foreign runtime or pointers.
+-pub(crate) static SPRITES: &[u8] = include_bytes!("../assets/sprites.bin");
+-pub(crate) static FONTS: &[u8] = include_bytes!("../assets/fonts.bin");
+-pub(crate) static AUDIO: &[u8] = include_bytes!("../assets/audio.bin");
++#[cfg(not(feature = "packed-banks"))]
++mod banks {
++    pub fn sprites() -> &'static [u8] { include_bytes!("../assets/sprites.bin") }
++    pub fn fonts() -> &'static [u8] { include_bytes!("../assets/fonts.bin") }
++    pub fn audio() -> &'static [u8] { include_bytes!("../assets/audio.bin") }
++}
++
++#[cfg(feature = "packed-banks")]
++#[allow(unsafe_code)]
++mod banks {
++    use core::{ptr, slice, sync::atomic::{AtomicPtr, Ordering}};
++
++    include!("../assets/packed-banks.inc.rs");
++    pub const BYTES: usize = STREAMS[0].1 + STREAMS[1].1 + STREAMS[2].1;
++    static BANKS: AtomicPtr<u8> = AtomicPtr::new(ptr::null_mut());
++
++    fn bank(index: usize, offset: usize) -> &'static [u8] {
++        let base = BANKS.load(Ordering::Acquire);
++        if base.is_null() {
++            return &[];
++        }
++        // initialize() publishes the completed, permanently reserved memory.
++        unsafe { slice::from_raw_parts(base.add(offset), STREAMS[index].1) }
++    }
++
++    pub fn sprites() -> &'static [u8] { bank(0, 0) }
++    pub fn fonts() -> &'static [u8] { bank(1, STREAMS[0].1) }
++    pub fn audio() -> &'static [u8] { bank(2, STREAMS[0].1 + STREAMS[1].1) }
++
++    /// Decode the immutable asset banks before creating the game state.
++    pub fn initialize(destination: &'static mut [u8]) -> bool {
++        if destination.len() < BYTES || !BANKS.load(Ordering::Acquire).is_null() {
++            return false;
++        }
++        let mut offset = 0;
++        for (source, size) in STREAMS {
++            let output = &mut destination[offset..offset + size];
++            // ESP32-S3 ROM miniz ABI. Flag 1 parses and verifies the zlib wrapper.
++            let decode: unsafe extern "C" fn(*mut u8, usize, *const u8, usize, i32) -> usize =
++                unsafe { core::mem::transmute(0x4000084c_usize) };
++            let decoded = unsafe { decode(output.as_mut_ptr(), output.len(), source.as_ptr(), source.len(), 1) };
++            if decoded != size {
++                return false;
++            }
++            offset += size;
++        }
++        BANKS.store(destination.as_mut_ptr(), Ordering::Release);
++        true
++    }
++}
++
++#[cfg(feature = "packed-banks")]
++pub use banks::{BYTES as PACKED_BANK_BYTES, initialize as initialize_packed_banks};
+ fn u16_at(data: &[u8], at: usize) -> Option<u16> {
+     let s = data.get(at..at.checked_add(2)?)?;
+     Some(u16::from_le_bytes([s[0], s[1]]))
+@@ -26,7 +76,7 @@
+ }
+ impl Sprite {
+     pub fn at(index: usize) -> Option<Self> {
+-        let data = record(SPRITES, b"SART", index)?;
++        let data = record(banks::sprites(), b"SART", index)?;
+         let width = u16_at(data, 0)? as usize;
+         let height = u16_at(data, 2)? as usize;
+         let size = width.checked_mul(height)?;
+@@ -71,7 +121,7 @@
+         Self::at((size - 7) as usize + if bold { 18 } else { 0 })
+     }
+     pub fn at(index: usize) -> Option<Self> {
+-        let data = record(FONTS, b"SFNT", index)?;
++        let data = record(banks::fonts(), b"SFNT", index)?;
+         let size = *data.first()?;
+         let bold = *data.get(1)? != 0;
+         let kern_count = u16_at(data, 2)? as usize;
+@@ -122,7 +172,7 @@
+ }
+ impl Clip {
+     pub fn at(index: usize) -> Option<Self> {
+-        let data = record(AUDIO, b"SPCM", index)?;
++        let data = record(banks::audio(), b"SPCM", index)?;
+         let rate = u32_at(data, 0)?;
+         let samples = u32_at(data, 4)? as usize;
+         let end = 8usize.checked_add(samples.checked_mul(2)?)?;
+@@ -140,9 +190,9 @@
+     }
+ }
+ pub fn validate_banks() -> bool {
+-    if u16_at(SPRITES, 6) != Some(141)
+-        || u16_at(FONTS, 6) != Some(36)
+-        || u16_at(AUDIO, 6) != Some(14)
++    if u16_at(banks::sprites(), 6) != Some(141)
++        || u16_at(banks::fonts(), 6) != Some(36)
++        || u16_at(banks::audio(), 6) != Some(14)
+     {
+         return false;
+     }
+--- a/src/canvas.rs
++++ b/src/canvas.rs
+@@ -5,7 +5,7 @@
+ }
+ pub const FELT: u16 = rgb(11, 0, 107);
+ pub const PURPLE_BACKGROUND: u8 = 4;
+-pub const BACKGROUND_NAMES: [&str; 4] = ["Black", "Blue", "Green", "Red"];
++pub const BACKGROUND_NAMES: [&str; 5] = ["Black", "Blue", "Green", "Red", "Purple"];
+ pub const fn background_color(index: u8) -> u16 {
+     match index {
+         1 => FELT,
+--- a/src/render.rs
++++ b/src/render.rs
+@@ -66,7 +66,7 @@
+     })
+ }
+ pub const MAGENTA_CARD_BACK: u8 = 4;
+-pub const CARD_BACK_NAMES: [&str; 4] = ["Gold", "Red", "Blue", "Charcoal"];
++pub const CARD_BACK_NAMES: [&str; 5] = ["Gold", "Red", "Blue", "Charcoal", "Magenta"];
+ 
+ /// Recolor only coloured ink. The cream paper, white border, lettering shapes
+ /// and lattice geometry stay exactly the same; face sprites never use this.
+--- a/firmware/tools/build.py
++++ b/firmware/tools/build.py
+@@ -164,7 +164,7 @@
+ out=fw/('build-waveshare175c' if round_board else 'build');out.mkdir(exist_ok=True);(out/'memory-proof.json').write_text(json.dumps(alias_proof,indent=2)+'\n');shutil.copyfile(elf,out/(binary+'.elf'))
+ subprocess.run([str(python),'-m','esptool','--chip','esp32s3','elf2image','--flash_mode',('dio' if round_board else 'qio'),'--flash_freq','80m','--flash_size',('32MB' if round_board else '8MB'),'--elf-sha256-offset','0xb0','-o',str(out/(binary+'.bin')),str(elf)],check=True)
+ subprocess.run([str(python),str(parttool),str(partition_csv),str(out/'partitions.bin')],check=True)
+-assert (out/(binary+'.bin')).stat().st_size<=(0x570000 if round_board else 0x600000), 'application overlaps reserved journal tail'
++assert (out/(binary+'.bin')).stat().st_size<=(0x570000 if round_board else 0x206000), 'application overlaps reserved journal tail'
+ nm=Path(gcc).with_name('xtensa-esp32s3-elf-nm')
+ symbols=subprocess.check_output([str(nm),'-n',str(elf)],text=True)
+ stack={line.split()[2]:int(line.split()[0],16) for line in symbols.splitlines() if len(line.split())==3 and line.split()[2]in['_stack_end','_stack_start']}
+@@ -183,7 +183,7 @@
+ decoder_frames=[r['frame_bytes']for r in frame_proof['functions']if r['hint']=='App::resume_read']
+ assert not decoder_frames, 'device firmware must not link the private-session decoder'
+ assert_source_inputs_unchanged(inputs_before)
+-manifest={'linked_stack_audit':{'functions_audited':frame_proof['functions_audited'],'maximum_frame_bytes':max(r['frame_bytes']for r in frame_proof['functions']),'app_decode_frame_bytes':0,'ordinary_function_cap':32768,'decoder_cap':8192,'explicit_existing_path_cap':65536,'unknown_sp_mutations':sum(len(r['unresolved_sp'])for r in frame_proof['functions'])},'version':core_version,'language':'Rust','target':'xtensa-esp32s3-none-elf','stack_bytes':stack_bytes,'main_frame_bytes':main_frame_bytes,'iram_dram_overlap_bytes':alias_proof['overlap_bytes'],'device':a.board,'app_offset':('0x200000' if round_board else '0x10000'),'partition_table_offset':'0x8000','flash_partition_table':not round_board,'preserve':(['bootloader','complete factory partition table','nvsfactory','nvs','otadata','phy_init','model','storage'] if round_board else ['bootloader','nvs','otadata','reserved predecessor filesystem','legacy save regions']), 'private_resume':None, 'game_persistence':False, 'artifacts':{f.name:{'bytes':f.stat().st_size,'sha256':hashlib.sha256(f.read_bytes()).hexdigest()} for f in[out/(binary+'.elf'),out/(binary+'.bin'),out/'partitions.bin']}}
+-manifest.update(board=a.board,application_offset=(0x200000 if round_board else 0x10000),flash_bytes=(0x2000000 if round_board else 0x800000),display_orientation_degrees=(270 if round_board else 0),touch_enabled=False)
++manifest={'linked_stack_audit':{'functions_audited':frame_proof['functions_audited'],'maximum_frame_bytes':max(r['frame_bytes']for r in frame_proof['functions']),'app_decode_frame_bytes':0,'ordinary_function_cap':32768,'decoder_cap':8192,'explicit_existing_path_cap':65536,'unknown_sp_mutations':sum(len(r['unresolved_sp'])for r in frame_proof['functions'])},'version':core_version,'language':'Rust','target':'xtensa-esp32s3-none-elf','stack_bytes':stack_bytes,'main_frame_bytes':main_frame_bytes,'iram_dram_overlap_bytes':alias_proof['overlap_bytes'],'device':a.board,'app_offset':('0x200000' if round_board else '0x410000'),'partition_table_offset':'0x8000','flash_partition_table':False,'preserve':(['bootloader','complete factory partition table','nvsfactory','nvs','otadata','phy_init','model','storage'] if round_board else ['bootloader','complete dual-game partition table','nvs','dual_menu','featuremusic','featureatlas','rustresume','rustsave']), 'private_resume':None, 'game_persistence':False, 'artifacts':{f.name:{'bytes':f.stat().st_size,'sha256':hashlib.sha256(f.read_bytes()).hexdigest()} for f in[out/(binary+'.elf'),out/(binary+'.bin'),out/'partitions.bin']}}
++manifest.update(board=a.board,application_offset=(0x200000 if round_board else 0x410000),flash_bytes=(0x2000000 if round_board else 0x800000),display_orientation_degrees=(270 if round_board else 0),touch_enabled=False)
+ manifest['source_inputs'] = inputs_before
+ (out/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n');print(json.dumps(manifest,indent=2))

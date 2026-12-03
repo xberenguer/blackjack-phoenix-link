@@ -1,0 +1,171 @@
+name: Rebuild StickS3 dual boot
+run-name: ${{ inputs.publish && 'Build and publish StickS3 dual boot' || 'Verify a StickS3 dual-boot build' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a verified bundle when either game changed
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  checks: read
+
+concurrency:
+  group: sticks3-dual-release
+  cancel-in-progress: false
+
+jobs:
+  bundle:
+    if: github.repository == 'xberenguer/blackjack-phoenix-link' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      build: ${{ steps.sources.outputs.build }}
+      tag: ${{ steps.sources.outputs.tag }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Test release selection and packaging
+        run: python3 -m unittest discover -s tests
+      - name: Resolve both published releases and require their checks
+        id: sources
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          options=()
+          if [[ "$PUBLISH" == 'false' ]]; then options+=(--force-build); fi
+          python3 tools/release-plan.py resolve --commit "$GITHUB_SHA" --wait 360 \
+            --out "$RUNNER_TEMP/receipt" "${options[@]}"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        if: steps.sources.outputs.build == 'true'
+        with:
+          repository: xberenguer/phoenix-link-confucius-say
+          ref: ${{ steps.sources.outputs.phoenix_commit }}
+          path: sources/phoenix
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        if: steps.sources.outputs.build == 'true'
+        with:
+          repository: xberenguer/blackjack-trainer
+          ref: ${{ steps.sources.outputs.blackjack_commit }}
+          path: sources/blackjack
+          persist-credentials: false
+      - name: Confirm clean source checkouts
+        if: steps.sources.outputs.build == 'true'
+        run: python3 tools/release-plan.py checkouts "$RUNNER_TEMP/receipt/plan.json" sources/phoenix sources/blackjack
+      - name: Install pinned firmware tools
+        if: steps.sources.outputs.build == 'true'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/bundle-tools"
+          "$RUNNER_TEMP/bundle-tools/bin/python" -m pip install platformio==6.1.19 esptool==4.9.0 Pillow==11.3.0
+          curl --fail --location --silent --show-error --retry 3 \
+            https://github.com/esp-rs/espup/releases/download/v0.19.0/espup-x86_64-unknown-linux-gnu \
+            --output "$RUNNER_TEMP/espup"
+          printf '%s  %s\n' f31411c64dffff4da0f0e23c432b9a5fda48942ff8695b8b21009ceb7007bcc0 "$RUNNER_TEMP/espup" | sha256sum -c -
+          chmod u+x "$RUNNER_TEMP/espup"
+          "$RUNNER_TEMP/espup" install --targets esp32s3 --toolchain-version 1.97.0.0 --export-file "$RUNNER_TEMP/esp-env.sh"
+          rustup run esp rustc --version | grep -F 8ea53bcd7
+          rust_library="$(rustup run esp rustc --print sysroot)/lib/rustlib/src/rust/library"
+          if [[ ! -d "$rust_library/vendor" ]]; then
+            curl --fail --location --silent --show-error --retry 3 \
+              https://github.com/esp-rs/rust-build/releases/download/v1.97.0.0/rust-src-1.97.0.0.tar.xz \
+              --output "$RUNNER_TEMP/rust-src.tar.xz"
+            printf '%s  %s\n' 568d688b9f8f332ec4d04657544fad23e99ce11e9e6cf5835979e68a28c68b73 "$RUNNER_TEMP/rust-src.tar.xz" | sha256sum -c -
+            tar -xJf "$RUNNER_TEMP/rust-src.tar.xz" -C "$RUNNER_TEMP"
+            mkdir -p "$rust_library"
+            cp -a "$RUNNER_TEMP/rust-src-nightly/rust-src/lib/rustlib/src/rust/library/." "$rust_library/"
+          fi
+          test -d "$rust_library/vendor"
+          command -v ffmpeg
+      - name: Compile both games and check the actual linked firmware
+        if: steps.sources.outputs.build == 'true'
+        run: |
+          source "$RUNNER_TEMP/esp-env.sh"
+          "$RUNNER_TEMP/bundle-tools/bin/python" tools/build-components.py \
+            --phoenix-source sources/phoenix --blackjack-source sources/blackjack \
+            --pio "$RUNNER_TEMP/bundle-tools/bin/pio" \
+            --work-dir "$RUNNER_TEMP/bundle-work" --output "$RUNNER_TEMP/components"
+      - name: Check flash slots and create the release archive
+        if: steps.sources.outputs.build == 'true'
+        env:
+          TAG: ${{ steps.sources.outputs.tag }}
+        run: |
+          jq -e --slurpfile receipt "$RUNNER_TEMP/receipt/provenance.json" '
+            .source_commits == ($receipt[0].components | map_values(.commit)) and
+            .source_versions == ($receipt[0].components | map_values(.tag | ltrimstr("v"))) and
+            .verification.lossless_bank_roundtrip and (.verification.device_access | not)
+          ' "$RUNNER_TEMP/components/component-build.json"
+          python3 tools/package-sticks3.py package "$RUNNER_TEMP/components" "$RUNNER_TEMP/release" \
+            --version "${TAG#v}" --provenance "$RUNNER_TEMP/receipt/provenance.json"
+          cp "$RUNNER_TEMP/receipt/plan.json" "$RUNNER_TEMP/receipt/provenance.json" \
+            "$RUNNER_TEMP/components/component-build.json" "$RUNNER_TEMP/release/"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.sources.outputs.build == 'true'
+        with:
+          name: sticks3-bundle-${{ steps.sources.outputs.tag }}
+          path: ${{ runner.temp }}/release/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: bundle
+    if: inputs.publish && needs.bundle.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: write
+      checks: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: sticks3-bundle-${{ needs.bundle.outputs.tag }}
+          path: release
+      - name: Verify the archive and publish the checked bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.bundle.outputs.tag }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          archive="sticks3-dual-boot-$TAG.zip"
+          (cd release && sha256sum -c SHA256SUMS)
+          python3 tools/package-sticks3.py verify "release/$archive" \
+            --version "${TAG#v}" --provenance release/provenance.json
+          jq -e --arg tag "$TAG" --slurpfile provenance release/provenance.json \
+            '.tag == $tag and .provenance == $provenance[0]' release/plan.json
+          python3 tools/release-plan.py guard release/plan.json --commit "$GITHUB_SHA"
+          jq -r '
+            .components as $c |
+            "Includes [Blackjack \($c.blackjack.tag)](https://github.com/\($c.blackjack.repository)/releases/tag/\($c.blackjack.tag)) and [Phoenix Link \($c.phoenix.tag)](https://github.com/\($c.phoenix.repository)/releases/tag/\($c.phoenix.tag)).\n\nThe ZIP includes the installation guide and firmware manifest."
+          ' release/provenance.json > "$RUNNER_TEMP/release-notes.md"
+          gh release create "$TAG" "release/$archive" release/SHA256SUMS --repo "$REPOSITORY" \
+            --target "$GITHUB_SHA" --draft --title "Blackjack + Phoenix Link ${TAG#v}" \
+            --notes-file "$RUNNER_TEMP/release-notes.md"
+          gh release view "$TAG" --repo "$REPOSITORY" --json isDraft,targetCommitish | \
+            jq -e --arg sha "$GITHUB_SHA" '.isDraft and .targetCommitish == $sha'
+          gh release download "$TAG" --repo "$REPOSITORY" --dir "$RUNNER_TEMP/draft" \
+            --pattern "$archive" --pattern SHA256SUMS
+          cmp "release/$archive" "$RUNNER_TEMP/draft/$archive"
+          cmp release/SHA256SUMS "$RUNNER_TEMP/draft/SHA256SUMS"
+          python3 tools/release-plan.py guard release/plan.json --commit "$GITHUB_SHA"
+          gh release edit "$TAG" --repo "$REPOSITORY" --draft=false --latest
+          gh api "repos/$REPOSITORY/git/ref/tags/$TAG" | jq -e --arg sha "$GITHUB_SHA" '.object.sha == $sha'
+
+  notify-flasher:
+    needs: [bundle, publish]
+    if: >-
+      ${{ !cancelled() && inputs.publish && needs.bundle.result == 'success' &&
+          (needs.publish.result == 'success' || (needs.publish.result == 'skipped' && needs.bundle.outputs.build == 'false')) }}
+    uses: xberenguer/website/.github/workflows/notify-flasher.yml@main
+    with:
+      app-client-id: ${{ vars.FLASHER_DISPATCH_APP_CLIENT_ID }}
+    secrets:
+      FLASHER_DISPATCH_APP_KEY: ${{ secrets.FLASHER_DISPATCH_APP_KEY }}
