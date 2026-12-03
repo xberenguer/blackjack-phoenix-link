@@ -22,6 +22,7 @@ fn main() {
     boot_stage("ST7789 initialized");
     boot_stage("audio DMA initialized");
     power.refresh();
+        app.tick(now);
 }
 '''
 
@@ -42,6 +43,14 @@ class BlackjackBootOverlayTests(unittest.TestCase):
                        SOURCE + '    boot_stage("audio DMA initialized");\n'):
             with self.assertRaises(ValueError):
                 transform(source)
+
+    def test_preferences_bridge_is_exclusive_to_supported_dual_build(self):
+        self.assertNotIn("boot_preference::", transform(SOURCE))
+        result = transform(SOURCE, True)
+        for hook in ("boot_preference::selection(&mut dual_flash)", "app.set_dual_boot_preference(boot_preference)",
+                     "app.take_dual_boot_request()", "boot_preference::save_selection(&mut dual_flash, mode)",
+                     "app.finish_dual_boot_request(saved)"):
+            self.assertEqual(result.count(hook), 1)
 
 
 if __name__ == "__main__":

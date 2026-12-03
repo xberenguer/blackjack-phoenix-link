@@ -51,6 +51,11 @@ GAME_REPOSITORIES = {
     "blackjack": "xberenguer/blackjack-trainer",
 }
 SEMVER = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+BOOT_PREFERENCE = {
+    "format": "DBP1", "schema_version": 1, "record_bytes": 32, "sector_bytes": 4096,
+    "sectors": ["0x7fe000", "0x7ff000"],
+    "modes": {"selector": 0, "blackjack": 1, "phoenix": 2},
+}
 
 
 def require(condition, reason):
@@ -139,7 +144,7 @@ def validate_sources(provenance):
     return sources
 
 
-def release_files(payloads, blackjack_digest, version=LEGACY_VERSION, provenance=None):
+def release_files(payloads, blackjack_digest, version=LEGACY_VERSION, provenance=None, boot_preferences=False):
     require(re.fullmatch(SEMVER, version), "Invalid bundle version")
     if provenance is None:
         require(version == LEGACY_VERSION and blackjack_digest, "New releases require upstream source provenance")
@@ -175,6 +180,13 @@ def release_files(payloads, blackjack_digest, version=LEGACY_VERSION, provenance
                 "Blackjack embedded app identity differs from the published source")
         require(payloads["feature-music.bin"].startswith(b"ID3") and payloads["feature-atlas.bin"].startswith(b"\x78\xda"),
                 "Packed feature banks differ from the decoder contract")
+    preference_bridges = tuple(b"DUAL PREFS DBP1" in payloads[name]
+                               for name in ("launcher-phoenix.bin", "blackjack.bin"))
+    require(preference_bridges == (boot_preferences, boot_preferences),
+            "Both compiled boot preference bridges must agree with the manifest")
+    if boot_preferences:
+        require(provenance is not None, "Boot preferences require source-bound games")
+        manifest["boot_preference"] = BOOT_PREFERENCE
     files = {name: payloads[name] for name, *_ in WRITES}
     files["manifest.json"] = (json.dumps(manifest, indent=2) + "\n").encode()
     files["INSTALL.md"] = README.read_bytes()
@@ -193,7 +205,10 @@ def verify(archive, blackjack_digest, version=None, provenance=None):
         require(version is None or manifest["version"] == version, "Release version differs from the requested package")
         require(provenance is None or manifest.get("sources") == provenance, "Bundle source provenance changed")
         payloads = {name: bundle.read(name) for name, *_ in WRITES}
-        expected = release_files(payloads, blackjack_digest, manifest["version"], manifest.get("sources"))
+        if "boot_preference" in manifest:
+            require(manifest["boot_preference"] == BOOT_PREFERENCE, "Unsupported boot preference layout")
+        expected = release_files(payloads, blackjack_digest, manifest["version"], manifest.get("sources"),
+                                 "boot_preference" in manifest)
         require(set(names) == set(expected), "Unexpected ZIP members")
         for name, data in expected.items():
             require(bundle.read(name) == data, f"Archive mismatch for {name}")
@@ -207,7 +222,9 @@ def package(build_root, output, blackjack_binary, blackjack_digest, version=LEGA
         sources["blackjack.bin"] = blackjack_binary
     payloads = {name: path.read_bytes() for name, path in sources.items()}
     payloads["ota-factory.bin"] = b"\xff" * 0x2000
-    files = release_files(payloads, blackjack_digest, version, provenance)
+    receipt_path = build_root / "component-build.json"
+    boot_preferences = receipt_path.is_file() and json.loads(receipt_path.read_bytes()).get("boot_preferences") is True
+    files = release_files(payloads, blackjack_digest, version, provenance, boot_preferences)
     require(not output.exists(), f"Choose a new release directory instead of {output}")
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="sticks3-package-", dir=output.parent) as temp:

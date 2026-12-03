@@ -20,14 +20,6 @@
       }
     },
     "blackjack": {
-      "Cargo.toml": {
-        "reviewed_source_sha256": "406fe6ac999181991ca2880a0b12b9b9f7a7fed74d41c0eda27440f02833836c",
-        "reviewed_patched_sha256": "bf91dd59e73aefb3bbcf9a95a92faea5b091b794cfe366ff823a91d43a9cac66"
-      },
-      "firmware/Cargo.toml": {
-        "reviewed_source_sha256": "4f704c67f83fdb4d4b4f23b3fe57cea09ee13d7c41b4ae9af94065beb4f4b0c2",
-        "reviewed_patched_sha256": "65a97a4ae4f4672fb2e7d2c96584da7c9dc208c314673b2602b6a4d6ec4955dc"
-      },
       "src/lib.rs": {
         "reviewed_source_sha256": "f4f6898b542d3d717f72f2867cb7ec9c0532912d5b20ef5fc5091c6f9a56d1d0",
         "reviewed_patched_sha256": "3bdae13814151799628643193cd4a935a9b5c7b5c87ee080f8f4f58d54644f32"

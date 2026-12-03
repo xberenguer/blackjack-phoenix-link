@@ -8,11 +8,13 @@ Play Blackjack and Phoenix Link: Confucius Say on one M5Stack StickS3.
 
 ## Play
 
-The selector opens when the Stick starts.
+By default, the selector opens when the Stick starts.
 
 - Press **Grey** to switch games.
 - Press **Blue** to play the highlighted game.
-- Restart the Stick to return to the selector.
+- Restart the Stick to return to the selector or open the game chosen in **Settings → Dual boot**.
+
+Choose **Select on boot**, **Start Blackjack**, or **Start Phoenix Link** in either game's settings. The choice applies to the next restart and is shared between the two games. Each game starts a fresh session.
 
 ## Install
 

@@ -21,4 +21,6 @@ The launcher shell is generated from the already-published `media/selector.png`.
 
 The added dr_flac decoder is fetched from [mackron/dr_libs](https://github.com/mackron/dr_libs) at commit `09e1d68709127b32e74c0029e04198df6ee0b4b2`, SHA-256 `bd569c910a7c465e481fd50af84e2871e81e2154e30ac510d98f953cc0d5a546`. The fetched header retains its complete public-domain/MIT-0 notices. Existing game artwork, fonts and audio keep their upstream provenance and rights status; these build overlays do not grant additional rights.
 
+When Blackjack supports the `dual-boot-preferences` feature, the build adds the shared launch setting to both games. Each verifies the complete dual partition table and flash size before using it. DBP1 records use the two unallocated 4 KiB sectors at `0x7fe000` and `0x7ff000`. Each save keeps the previous sector, verifies a CRC and uses a separate final write to commit. Restarting with a missing or ambiguous record opens the selector. The seven firmware writes preserve both preference sectors.
+
 The output tree contains only the six compiled/verified component inputs and `component-build.json`. The package builder remains responsible for curated release assembly and source-lock validation. No build action opens serial ports, flashes hardware or changes releases.

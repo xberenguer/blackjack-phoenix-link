@@ -77,12 +77,14 @@ def source_roots(phoenix, blackjack):
     return firmware, blackjack
 
 
-def validate_guards(name, source):
+def validate_guards(name, source, boot_preferences=False):
     guards = json.loads((OVERLAYS / "guards.json").read_text())["components"][name]
     for relative in guards:
         path = source / relative
         require(path.is_file() and not path.is_symlink(), f"Missing or linked {name} overlay input {relative}")
-    contextual_results(name, source, guards)
+    results = contextual_results(name, source, guards)
+    if boot_preferences and name == "phoenix":
+        patch_phoenix_boot_preferences(results["src/ui.cpp"].decode())
     return guards
 
 
@@ -122,29 +124,82 @@ def contextual_results(name, source, guards):
     return results
 
 
-def patch_boot(text):
-    path = OVERLAYS / "tooling/patch_blackjack_boot.py"
-    require(path.is_file(), "Missing reviewed Blackjack boot transformation")
-    spec = importlib.util.spec_from_file_location("casino_blackjack_boot", path)
+def load_script(path):
+    spec = importlib.util.spec_from_file_location(path.stem, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.transform(text)
+    return module
 
 
-def apply_unified(name, source):
+def patch_boot(text, boot_preferences):
+    return load_script(OVERLAYS / "tooling/patch_blackjack_boot.py").transform(text, boot_preferences)
+
+
+def patch_phoenix_boot_preferences(text):
+    return load_script(OVERLAYS / "tooling/patch_phoenix_boot_preference.py").transform(text)
+
+
+def configure_blackjack_features(source, boot_preferences):
+    core = source / "Cargo.toml"
+    core_text = core.read_text()
+    core_features = tomllib.loads(core_text)["features"]
+    heading = "\n[features]\n"
+    require(core_text.count(heading) == 1 and "packed-banks" not in core_features,
+            "Unexpected Blackjack core feature layout")
+    core.write_text(core_text.replace(heading, heading + "packed-banks = []\n", 1))
+
+    firmware = source / "firmware/Cargo.toml"
+    firmware_text = firmware.read_text()
+    features = tomllib.loads(firmware_text)["features"]["sticks3"]
+    changed = [*features, "stardust-blackjack/packed-banks"]
+    if boot_preferences:
+        changed.append("stardust-blackjack/dual-boot-preferences")
+    firmware_text, edits = re.subn(r"(?m)^sticks3[ \t]*=[ \t]*\[[^\n]*\][ \t]*$",
+                                   lambda _: "sticks3 = " + json.dumps(changed), firmware_text)
+    require(edits == 1, "Unexpected Blackjack StickS3 feature layout")
+    firmware.write_text(firmware_text)
+
+
+def apply_unified(name, source, boot_preferences):
     guards = validate_guards(name, source)
     for relative, result in contextual_results(name, source, guards).items():
         (source / relative).write_bytes(result)
     if name == "blackjack":
         main = source / "firmware/src/main.rs"
-        main.write_text(patch_boot(main.read_text()))
+        main.write_text(patch_boot(main.read_text(), boot_preferences))
+        configure_blackjack_features(source, boot_preferences)
     additions = OVERLAYS / name / "add"
     for path in additions.rglob("*"):
         if path.is_file():
+            if path.name.startswith("boot_preference") and not boot_preferences:
+                continue
             target = source / path.relative_to(additions)
             require(not target.exists(), f"Overlay addition would replace an upstream file: {target.name}")
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(path, target)
+
+
+def boot_preference_map_prefix():
+    package = load_script(ROOT / "tools/package-sticks3.py")
+    entries = b"".join(struct.pack("<HBBII16sI", 0x50aa, kind, subtype, address, size, name.encode(), 0)
+                       for name, kind, subtype, address, size in package.PARTITIONS)
+    prefix = entries + b"\xeb\xeb" + b"\xff" * 14 + hashlib.md5(entries).digest()
+    require(sha(prefix.ljust(3072, b"\xff")) == TABLE_SHA, "Boot preference partition signature changed")
+    return prefix
+
+
+def enable_boot_preferences(phoenix, blackjack):
+    prefix = boot_preference_map_prefix()
+    (blackjack / "firmware/src/boot_preference_map.bin").write_bytes(prefix)
+    (phoenix / "src/boot_preference_map.inc").write_text(
+        "constexpr uint8_t dualMapPrefix[] = {" + ",".join(f"0x{value:02x}" for value in prefix) + "};\n")
+    ui = phoenix / "src/ui.cpp"
+    ui.write_text(patch_phoenix_boot_preferences(ui.read_text()))
+    ini = phoenix / "platformio.ini"
+    config = ini.read_text()
+    hook = "build_flags =\n"
+    require(config.count(hook) == 1, "Unexpected Phoenix Link build-flags layout")
+    ini.write_text(config.replace(hook, hook + "    -DDUAL_BOOT_PREFERENCES=1\n", 1))
 
 
 def versions(phoenix, blackjack):
@@ -284,6 +339,9 @@ def copy_outputs(phoenix, blackjack, out, proof):
         "phoenix/data/phoenix_atlas.zlib": phoenix / "data/phoenix_atlas.zlib",
     }
     require(source_asset_identity(phoenix) == proof["phoenix_source_assets"], "Source-bound read-only assets changed during compilation")
+    if proof["boot_preferences"]:
+        for image in (pio / "firmware.bin", blackjack / "firmware/build/stardust-sticks3.bin"):
+            require(b"DUAL PREFS DBP1" in image.read_bytes(), f"Missing compiled boot-preference bridge in {image.name}")
     out.mkdir(parents=True, exist_ok=False)
     proof["artifacts"] = {}
     for relative, source in inputs.items():
@@ -312,10 +370,12 @@ def main(argv=None):
     args = parser.parse_args(argv)
     require(args.jobs > 0, "jobs must be positive")
     phoenix_source, blackjack_source = source_roots(args.phoenix_source, args.blackjack_source)
+    boot_preferences = "dual-boot-preferences" in tomllib.loads((blackjack_source / "Cargo.toml").read_text())["features"]
     for name, source in (("phoenix", phoenix_source), ("blackjack", blackjack_source)):
-        validate_guards(name, source)
-    patch_boot((blackjack_source / "firmware/src/main.rs").read_text())
+        validate_guards(name, source, boot_preferences)
+    patch_boot((blackjack_source / "firmware/src/main.rs").read_text(), boot_preferences)
     proof = {"schema_version": 1, "source_versions": versions(phoenix_source, blackjack_source), "source_commits": {"phoenix": git_commit(args.phoenix_source), "blackjack": git_commit(args.blackjack_source)}, "overlay_inputs": fingerprint(OVERLAYS), "builder_sha256": digest(__file__), "decoder_dependency": {"commit": FLAC_COMMIT, "url": FLAC_URL, "sha256": FLAC_SHA}}
+    proof["boot_preferences"] = boot_preferences
     proof["phoenix_source_assets"] = source_asset_identity(phoenix_source)
     if args.plan:
         print(json.dumps(proof, indent=2, sort_keys=True))
@@ -348,10 +408,12 @@ def main(argv=None):
         run([args.pio, "run", "-d", phoenix, "-e", "m5stack-sticks3", "-j", args.jobs], env=env)
         require(stock_elf.is_file(), "Stock source compilation did not produce its reference ELF")
         proof["stock_phoenix_elf_sha256"] = digest(stock_elf)
-    apply_unified("phoenix", phoenix)
+    apply_unified("phoenix", phoenix, boot_preferences)
     shutil.copy2(OVERLAYS / "common/partitions.csv", phoenix / "partitions-offline.csv")
-    apply_unified("blackjack", blackjack)
+    apply_unified("blackjack", blackjack, boot_preferences)
     shutil.copy2(OVERLAYS / "common/partitions.csv", blackjack / "firmware/partitions.csv")
+    if boot_preferences:
+        enable_boot_preferences(phoenix, blackjack)
     proof["blackjack_asset_banks"] = pack_blackjack_banks(blackjack)
     proof["launcher_shell"] = launcher_shell(phoenix, args.ffmpeg)
     run([sys.executable, OVERLAYS / "tooling/generate_blackjack_tile_art.py", blackjack / "assets/sprites.bin", phoenix / "src/blackjack_tile_art.inc"])

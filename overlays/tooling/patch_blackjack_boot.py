@@ -7,8 +7,11 @@ def replace_once(source, anchor, replacement):
     return source.replace(anchor, replacement, 1)
 
 
-def transform(text: str) -> str:
-    text = replace_once(text, "mod benchmark;\n", "mod benchmark;\nmod dual_ota;\nmod loading;\nmod theme_handoff;\n")
+def transform(text: str, boot_preferences=False) -> str:
+    modules = "mod benchmark;\nmod dual_ota;\nmod loading;\nmod theme_handoff;\n"
+    if boot_preferences:
+        modules += "mod boot_preference;\nmod boot_preference_journal;\n"
+    text = replace_once(text, "mod benchmark;\n", modules)
     stage = '    boot_stage("HAL initialized");\n'
     text = replace_once(text, stage, '    let launch_theme = theme_handoff::take();\n' + stage + '''    if launch_theme.is_some() {
         boot_stage("launcher palette received");
@@ -57,10 +60,24 @@ def transform(text: str) -> str:
     boot_stage("Next reset returns to launcher");
 ''')
     audio = '    boot_stage("audio DMA initialized");\n'
-    return replace_once(text, audio, audio + '''    {
+    text = replace_once(text, audio, audio + '''    {
         let frame: &mut [u16; WIDTH * HEIGHT] = (&mut *snapshot).try_into().expect("snapshot size");
         loading::draw(frame, 100);
         panel.present(frame, false, || {});
     }
     boot_stage("loading 100: ready");
 ''')
+    if boot_preferences:
+        text = replace_once(text, "    assert!(dual_ota::arm_dual_launcher(p.FLASH));\n", '''    let mut dual_flash = dual_ota::storage(p.FLASH);
+    assert!(dual_ota::arm_with_storage(&mut dual_flash));
+    let boot_preference = boot_preference::selection(&mut dual_flash);
+    if boot_preference.is_some() { boot_stage("DUAL PREFS DBP1"); }
+    app.set_dual_boot_preference(boot_preference);
+''')
+        tick = "        app.tick(now);\n"
+        text = replace_once(text, tick, tick + '''        if let Some(mode) = app.take_dual_boot_request() {
+            let saved = boot_preference::save_selection(&mut dual_flash, mode);
+            app.finish_dual_boot_request(saved);
+        }
+''')
+    return text

@@ -1,6 +1,9 @@
 #include "dual_launcher.h"
 #include "blackjack_theme_handoff.h"
 #include "blackjack_tile_theme.h"
+#ifdef DUAL_BOOT_PREFERENCES
+#include "boot_preference.h"
+#endif
 #include "platform_entropy125.h"
 #include <M5Unified.h>
 #include <driver/usb_serial_jtag.h>
@@ -77,6 +80,16 @@ void showBlackjackLoading() {
     M5.Display.endWrite();
     M5.Display.waitDisplay();
 }
+
+void startBlackjack(BlackjackTheme theme) {
+    const auto* target = esp_partition_find_first(
+        ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, "blackjack");
+    if (target && esp_ota_set_boot_partition(target) == ESP_OK) {
+        store_blackjack_theme(theme.felt, theme.back);
+        showBlackjackLoading();
+        esp_restart();
+    }
+}
 }
 
 BlackjackTheme rollBlackjackTheme() {
@@ -100,6 +113,13 @@ BlackjackTheme rollBlackjackTheme() {
 void launchGame(BlackjackTheme theme) {
     clear_blackjack_theme();
     M5.Display.setBrightness(220);
+#ifdef DUAL_BOOT_PREFERENCES
+    boot_preference::initialize();
+    if (boot_preference::available()) reportLine("DUAL PREFS DBP1\n");
+    const auto choice = boot_preference::selection();
+    if (choice == boot_preference::Mode::Phoenix) return;
+    if (choice == boot_preference::Mode::Blackjack) startBlackjack(theme);
+#endif
     auto* bitmap = static_cast<uint16_t*>(ps_malloc(frameBytes));
     auto* decoder = static_cast<tinfl_decompressor*>(ps_malloc(sizeof(tinfl_decompressor)));
     if (!bitmap || !decoder) {
@@ -152,13 +172,7 @@ void launchGame(BlackjackTheme theme) {
         if (!M5.BtnA.wasReleased() && debug != Action::Play) continue;
         if (!blackjack) break;
 
-        const auto* target = esp_partition_find_first(
-            ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, "blackjack");
-        if (target && esp_ota_set_boot_partition(target) == ESP_OK) {
-            store_blackjack_theme(theme.felt, theme.back);
-            showBlackjackLoading();
-            esp_restart();
-        }
+        startBlackjack(theme);
         M5.Display.fillRect(44, 112, 152, 18, 0x5800);
         M5.Display.setTextColor(0xffff);
         M5.Display.setTextDatum(textdatum_t::middle_center);

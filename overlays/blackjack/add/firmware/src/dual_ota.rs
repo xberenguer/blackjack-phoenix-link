@@ -5,7 +5,14 @@ use esp_storage::{Flash, FlashStorage};
 struct Aligned<const N: usize>([u8; N]);
 
 pub fn arm_dual_launcher(flash: Flash<'static>) -> bool {
-    let mut flash = FlashStorage::new(flash).multicore_auto_park();
+    arm_with_storage(&mut storage(flash))
+}
+
+pub fn storage(flash: Flash<'static>) -> FlashStorage<'static> {
+    FlashStorage::new(flash).multicore_auto_park()
+}
+
+pub fn arm_with_storage(flash: &mut FlashStorage<'_>) -> bool {
     const PARTITION_TABLE: u32 = 0x8000;
     const OTA_START: u32 = 0xe000;
     const OTA_END: u32 = 0x10000;
