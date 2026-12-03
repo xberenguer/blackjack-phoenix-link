@@ -29,8 +29,6 @@ SELECTOR_SHA = "4d0c8f7c613a2b037aebf34593914813b846dcba3105748891ad0461ee402a20
 FLAC_COMMIT = "09e1d68709127b32e74c0029e04198df6ee0b4b2"
 FLAC_SHA = "bd569c910a7c465e481fd50af84e2871e81e2154e30ac510d98f953cc0d5a546"
 FLAC_URL = f"https://raw.githubusercontent.com/mackron/dr_libs/{FLAC_COMMIT}/dr_flac.h"
-MUSIC_SHA = "ff6fb76c36e0b08779a1fa864ac1495cf43c19cada1bb5c70f8bdef85ea5ad01"
-ATLAS_SHA = "d446eed1663db531ac8dbe927d41e32f262d0c445a323085e76b4bfd25f24d3c"
 SKIP = {".git", ".pio", ".build", "build", "build-waveshare175c", "__pycache__", "target", ".vendor"}
 
 
@@ -218,6 +216,45 @@ def tool_paths():
     return {"gcc": core / "packages/toolchain-xtensa-esp32s3/bin/xtensa-esp32s3-elf-gcc", "nm": core / "packages/toolchain-xtensa-esp32s3/bin/xtensa-esp32s3-elf-nm", "partition_tool": core / "packages/framework-arduinoespressif32/tools/gen_esp32part.py"}
 
 
+def source_asset_identity(phoenix):
+    """Use the checked-out source's own immutable asset declarations, not an
+    older release's global MP3/atlas hashes. Fixed dual-slot limits still apply.
+    """
+    music_header = (phoenix / "src/music_asset.h").read_text()
+    music_size = re.search(r"\bbytes\s*=\s*([0-9]+)u?\s*;", music_header)
+    music_hash = re.search(r"\bsha256\s*\[\s*\]\s*=\s*\{([^}]+)\}", music_header)
+    require(music_size is not None and music_hash is not None, "Unsupported source music identity declarations")
+    expected_hash = bytes(int(v, 16) for v in re.findall(r"0x([0-9a-fA-F]{2})\b", music_hash[1]))
+    require(len(expected_hash) == 32, "Source MP3 identity must contain a full SHA-256")
+    music = (phoenix / "data/feature_music.mp3").read_bytes()
+    require(len(music) == int(music_size[1]) and 0 < len(music) <= 0x126000, "Source MP3 length mismatch or dual-slot overflow")
+    require(sha(music) == expected_hash.hex(), "MP3 does not match this source's music_asset.h")
+    atlas_header = (phoenix / "src/phoenix_asset.h").read_text()
+
+    def declared(name):
+        match = re.search(r"\b" + name + r"\s*=\s*([0-9]+)u?\s*;", atlas_header)
+        require(match is not None, f"Unsupported source atlas declaration {name}")
+        return int(match[1])
+
+    def fnv(blob):
+        value = 2166136261
+        for byte in blob:
+            value = ((value ^ byte) * 16777619) & 0xFFFFFFFF
+        return value
+
+    atlas = (phoenix / "data/phoenix_atlas.zlib").read_bytes()
+    require(len(atlas) == declared("compressedBytes") and 0 < len(atlas) <= 0x31000, "Source atlas length mismatch or dual-slot overflow")
+    require(fnv(atlas) == declared("compressedFNV"), "Atlas does not match this source's compressed FNV")
+    expected_bytes = declared("decodedBytes")
+    require(0 < expected_bytes <= 8 * 1024 * 1024, "Source atlas exceeds the board's PSRAM address space")
+    decoder = zlib.decompressobj()
+    raw = decoder.decompress(atlas, expected_bytes + 1)
+    require(decoder.eof and not decoder.unused_data and not decoder.unconsumed_tail, "Invalid, trailing or oversized atlas zlib stream")
+    require(len(raw) == expected_bytes and fnv(raw) == declared("decodedFNV"), "Decoded atlas does not match this source's identity")
+    require(expected_bytes == declared("recordBytes") * declared("count"), "Source atlas record count mismatch")
+    return {"music": {"bytes": len(music), "sha256": sha(music), "source_header": "src/music_asset.h"}, "atlas": {"bytes": len(atlas), "sha256": sha(atlas), "decoded_bytes": len(raw), "decoded_sha256": sha(raw), "source_header": "src/phoenix_asset.h"}}
+
+
 def assert_boot_and_table(path):
     require(digest(path / "bootloader.bin") == BOOT_SHA, "Pinned standard 8 MiB bootloader hash mismatch")
     require(digest(path / "partitions.bin") == TABLE_SHA, "Exact dual partition-table hash mismatch")
@@ -246,8 +283,7 @@ def copy_outputs(phoenix, blackjack, out, proof):
         "phoenix/data/feature_music.mp3": phoenix / "data/feature_music.mp3",
         "phoenix/data/phoenix_atlas.zlib": phoenix / "data/phoenix_atlas.zlib",
     }
-    require(digest(inputs["phoenix/data/feature_music.mp3"]) == MUSIC_SHA, "Read-only music asset drift")
-    require(digest(inputs["phoenix/data/phoenix_atlas.zlib"]) == ATLAS_SHA, "Read-only atlas asset drift")
+    require(source_asset_identity(phoenix) == proof["phoenix_source_assets"], "Source-bound read-only assets changed during compilation")
     out.mkdir(parents=True, exist_ok=False)
     proof["artifacts"] = {}
     for relative, source in inputs.items():
@@ -280,6 +316,7 @@ def main(argv=None):
         validate_guards(name, source)
     patch_boot((blackjack_source / "firmware/src/main.rs").read_text())
     proof = {"schema_version": 1, "source_versions": versions(phoenix_source, blackjack_source), "source_commits": {"phoenix": git_commit(args.phoenix_source), "blackjack": git_commit(args.blackjack_source)}, "overlay_inputs": fingerprint(OVERLAYS), "builder_sha256": digest(__file__), "decoder_dependency": {"commit": FLAC_COMMIT, "url": FLAC_URL, "sha256": FLAC_SHA}}
+    proof["phoenix_source_assets"] = source_asset_identity(phoenix_source)
     if args.plan:
         print(json.dumps(proof, indent=2, sort_keys=True))
         return 0
@@ -299,11 +336,12 @@ def main(argv=None):
     blackjack.mkdir()
     for filename in ("Cargo.toml", "Cargo.lock"):
         shutil.copy2(blackjack_source / filename, blackjack / filename)
-    for directory in ("src", "assets", "firmware", "resume-journal"):
+    for directory in ("src", "assets", "firmware", "resume-journal", "examples"):
         copy_tree(blackjack_source / directory, blackjack / directory)
     env = os.environ.copy()
     env.setdefault("SOURCE_DATE_EPOCH", "0")
     proof["source_date_epoch"] = env["SOURCE_DATE_EPOCH"]
+    run([args.ffmpeg, "-hide_banner", "-loglevel", "error", "-xerror", "-i", phoenix / "data/feature_music.mp3", "-f", "null", "-"])
     configure_phoenix(phoenix, dual=False)
     stock_elf = phoenix / ".pio/build/m5stack-sticks3/firmware.elf"
     if not args.prepare_only:
