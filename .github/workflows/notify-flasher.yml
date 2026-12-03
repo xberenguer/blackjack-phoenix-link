@@ -1,0 +1,21 @@
+name: Notify flasher after publishing
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+concurrency:
+  group: flasher-release-notification
+  cancel-in-progress: false
+
+jobs:
+  notify:
+    permissions:
+      contents: read
+      checks: read
+    uses: xberenguer/website/.github/workflows/notify-flasher.yml@main
+    with:
+      app-client-id: ${{ vars.FLASHER_DISPATCH_APP_CLIENT_ID }}
+    secrets:
+      FLASHER_DISPATCH_APP_KEY: ${{ secrets.FLASHER_DISPATCH_APP_KEY }}
