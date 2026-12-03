@@ -2,7 +2,7 @@
 
 Play Blackjack and Phoenix Link: Confucius Say on one M5Stack StickS3.
 
-**[Download the firmware](https://github.com/xberenguer/blackjack-phoenix-link/releases/latest)** · [Installation guide](INSTALL.md)
+**[Install in your browser](https://xn--sg8hhb.ws/flasher/?project=blackjack-phoenix-link)** · [Download firmware](https://github.com/xberenguer/blackjack-phoenix-link/releases/latest) · [Installation guide](INSTALL.md)
 
 <img src="media/selector.png" width="480" alt="StickS3 game selector showing Blackjack and Confucius Say side by side">
 
