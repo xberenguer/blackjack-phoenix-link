@@ -10,7 +10,8 @@ fn decode([magic, payload, inverse, guard]: [u32; 4]) -> Option<(u8, u8)> {
     }
     let felt = payload as u8;
     let back = (payload >> 8) as u8;
-    (felt <= 4 && back <= 4 && (felt == 4) == (back == 4)).then_some((felt, back))
+    ((felt < 4 && back < 4) || (felt == 4 && back == 4) || (felt == 2 && back == 4))
+        .then_some((felt, back))
 }
 
 #[cfg(target_arch = "xtensa")]
@@ -49,10 +50,10 @@ mod tests {
     }
 
     #[test]
-    fn valid_standard_pairs_and_only_the_selected_special_pair() {
+    fn valid_standard_pairs_mystery_and_diagnostic_failure_pair() {
         for felt in 0..=5 {
             for back in 0..=5 {
-                let valid = (felt < 4 && back < 4) || (felt == 4 && back == 4);
+                let valid = (felt < 4 && back < 4) || (felt == 4 && back == 4) || (felt == 2 && back == 4);
                 assert_eq!(decode(record(felt, back)), valid.then_some((felt, back)));
             }
         }

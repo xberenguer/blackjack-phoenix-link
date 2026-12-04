@@ -26,6 +26,10 @@ python -m esptool --chip esp32s3 --port PORT --baud 921600 --before usb_reset --
 
 Esptool verifies the written data and restarts the device. Wait for the two-game selector. Tap grey to switch and blue to launch. Restart the Stick to return to the selector.
 
+## Startup colour diagnostic
+
+Green felt with magenta card backs identifies a failed launcher entropy read. It is separate from the successful startup colour draws, including the mystery pair. The selector passes the diagnostic colours into Blackjack for that launch; they are not saved as normal colour preferences.
+
 ## Restore the previous firmware
 
 Use your backup only on the Stick it came from. Confirm the file is exactly 8,388,608 bytes before restoring.

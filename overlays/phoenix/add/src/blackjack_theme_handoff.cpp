@@ -1,4 +1,5 @@
 #include "blackjack_theme_handoff.h"
+#include "blackjack_theme_roll.h"
 
 #include <sdkconfig.h>
 
@@ -28,7 +29,7 @@ void clear_blackjack_theme() {
 
 void store_blackjack_theme(uint8_t felt, uint8_t back) {
     clear_blackjack_theme();
-    if (felt > 4 || back > 4 || ((felt == 4) != (back == 4))) {
+    if (!validBlackjackTheme(felt, back)) {
         return;
     }
     const uint32_t payload = uint32_t(felt) | (uint32_t(back) << 8);

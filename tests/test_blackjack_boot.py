@@ -41,6 +41,57 @@ fn main() {
 
 
 class BlackjackBootOverlayTests(unittest.TestCase):
+    def test_decoded_banks_cannot_overlap_high_simulation_and_host_gets_full_low_bound(self):
+        capacity = "    assert!(len >= snap_offset + WIDTH * HEIGHT * 2);\n"
+        reservation = "    let _simulation = unsafe { simulation_host::Host::reserve(ptr, len, snap_offset + WIDTH * HEIGHT * 2) };\n"
+        result = transform(SOURCE.replace(capacity, capacity + reservation))
+        begin = result.index("    let banks_offset =")
+        end = result.index("\n", result.index("    let _simulation =", begin))
+        actual_boot_reservation = result[begin:end]
+        harness = r'''
+use std::sync::atomic::{AtomicUsize, Ordering};
+static CALLS: AtomicUsize = AtomicUsize::new(0);
+static LOW_END: AtomicUsize = AtomicUsize::new(0);
+mod stardust_blackjack { pub mod assets { pub const PACKED_BANK_BYTES: usize = 2_374_384; } }
+mod simulation_host {
+    pub struct Host;
+    impl Host {
+        pub unsafe fn reserve(_: *mut u8, _: usize, low_end: usize) -> Self {
+            super::CALLS.fetch_add(1, super::Ordering::SeqCst);
+            super::LOW_END.store(low_end, super::Ordering::SeqCst);
+            Self
+        }
+    }
+}
+#[allow(non_snake_case)]
+fn boot(app_bytes: usize) {
+    let WIDTH = 240;
+    let HEIGHT = 135;
+    let len = 0x800000;
+    let stride = (app_bytes + 63) & !63;
+    let snap_offset = stride * 2;
+    let ptr = std::ptr::null_mut();
+    BOOT_RESERVATION
+}
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    boot(218_688);
+    assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+    assert_eq!(LOW_END.load(Ordering::SeqCst), 2_876_592);
+    CALLS.store(0, Ordering::SeqCst);
+    // This fits in total8MiB but intrudes into the separately owned high2MiB.
+    assert!(std::panic::catch_unwind(|| boot(2_100_000)).is_err());
+    assert_eq!(CALLS.load(Ordering::SeqCst), 0, "must reject overlap before reserving simulation ownership");
+}
+'''.replace("BOOT_RESERVATION", actual_boot_reservation)
+        rustc = shutil.which("rustc") or str(Path.home() / ".cargo/bin/rustc")
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "psram.rs"
+            target = Path(directory) / "psram"
+            source.write_text(harness)
+            subprocess.run([rustc, "--edition=2021", "-Dwarnings", source, "-o", target], check=True)
+            subprocess.run([target], check=True)
+
     def test_keeps_released_board_setup_and_boot_entropy(self):
         source = SOURCE.replace("board_i2c_with_timeout", "board_i2c_with_updated_timeout")
         result = transform(source)

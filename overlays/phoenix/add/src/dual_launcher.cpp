@@ -115,21 +115,7 @@ BlackjackTheme rollBlackjackTheme() {
     boot_preference::initialize();
     if (boot_preference::selection() == boot_preference::Mode::Phoenix) return {1, 2};
 #endif
-    const auto entropy = platform_entropy125::nativeHooks();
-    if (!entropy.acquire(entropy.context)) return {1, 2};
-    BlackjackTheme theme{1, 2};
-    // Skip the short leading range so every bucket has the same number of inputs.
-    constexpr uint32_t threshold = (0u - blackjackThemeBuckets) % blackjackThemeBuckets;
-    for (unsigned attempt = 0; attempt < 3; ++attempt) {
-        uint32_t sample;
-        if (!entropy.fill(entropy.context, reinterpret_cast<uint8_t*>(&sample), sizeof(sample))) break;
-        if (sample >= threshold) {
-            theme = blackjackThemeForBucket(sample % blackjackThemeBuckets);
-            break;
-        }
-    }
-    entropy.release(entropy.context);
-    return theme;
+    return blackjackThemeFromEntropy(platform_entropy125::nativeHooks());
 }
 
 void launchGame(BlackjackTheme theme) {

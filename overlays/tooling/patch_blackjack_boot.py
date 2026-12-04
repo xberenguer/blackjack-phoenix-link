@@ -20,10 +20,15 @@ def transform(text: str, boot_preferences=False) -> str:
     }
 ''')
 
+    host_reserve = "simulation_host::Host::reserve(ptr, len, snap_offset + WIDTH * HEIGHT * 2)"
+    if host_reserve in text:
+        text = replace_once(text, host_reserve, "simulation_host::Host::reserve(ptr, len, banks_offset + bank_bytes)")
+
     capacity = "    assert!(len >= snap_offset + WIDTH * HEIGHT * 2);\n"
     text = replace_once(text, capacity, '''    let banks_offset = (snap_offset + WIDTH * HEIGHT * 2 + 63) & !63;
     let bank_bytes = stardust_blackjack::assets::PACKED_BANK_BYTES;
     assert!(len >= banks_offset + bank_bytes);
+    assert!(banks_offset + bank_bytes <= 0x600000, "decoded asset banks overlap high simulation reservation");
 ''')
 
     entropy = "    let (boot_seed, (felt, back)) = boot_entropy(p.RNG, p.ADC1);\n"
