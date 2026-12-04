@@ -385,14 +385,39 @@ def configure_phoenix(path, *, dual):
 
 
 def pack_blackjack_banks(blackjack):
+    try:
+        import zopfli
+        from zopfli import zlib as zopfli_zlib
+    except ImportError as error:
+        raise ValueError("Blackjack bank packing requires zopfli==0.4.3") from error
+    require(zopfli.__version__ == "0.4.3",
+            f"Blackjack bank packing requires zopfli==0.4.3; found {zopfli.__version__}")
+    options = {"numiterations": 15, "blocksplitting": True, "blocksplittingmax": 15}
     entries, proof = [], {}
     for name in ("sprites", "fonts", "audio"):
         original = (blackjack / "assets" / (name + ".bin")).read_bytes()
-        packed = zlib.compress(original, 9)
+        candidates = {
+            "zlib": zlib.compress(original, 9),
+            "zopfli": zopfli_zlib.compress(original, **options),
+        }
+        # Stable insertion order retains zlib on ties and never grows a bank.
+        encoder = min(candidates, key=lambda candidate: len(candidates[candidate]))
+        packed = candidates[encoder]
         require(zlib.decompress(packed) == original, "Lossless Blackjack bank packing failed")
         (blackjack / "assets" / (name + ".zlib")).write_bytes(packed)
         entries.append(f'(include_bytes!("../assets/{name}.zlib"), {len(original)})')
         proof[name] = {"original_bytes": len(original), "original_sha256": sha(original), "packed_bytes": len(packed), "packed_sha256": sha(packed)}
+        proof[name]["compression"] = {
+            "format": "zlib",
+            "selected": encoder,
+            "selection": "smallest byte length; zlib on ties",
+            "candidates": {
+                "zlib": {"version": zlib.ZLIB_VERSION, "runtime_version": zlib.ZLIB_RUNTIME_VERSION,
+                         "level": 9, "packed_bytes": len(candidates["zlib"]), "packed_sha256": sha(candidates["zlib"])},
+                "zopfli": {"version": zopfli.__version__, **options,
+                           "packed_bytes": len(candidates["zopfli"]), "packed_sha256": sha(candidates["zopfli"])},
+            },
+        }
     (blackjack / "assets/packed-banks.inc.rs").write_text("// Generated from this exact checkout's verified raw banks.\nconst STREAMS: [(&[u8], usize); 3] = [\n    " + ",\n    ".join(entries) + ",\n];\n")
     return proof
 
