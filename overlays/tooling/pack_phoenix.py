@@ -30,11 +30,22 @@ for row in subprocess.check_output([nm, "-S", "-C", elf], text=True).splitlines(
 
 global_namespace = "(anonymous namespace)::"
 assets = []
+OPTIONAL_LEGACY_PCM = frozenset({
+    "k_hold_start", "k_feature_end", "k_big_win", "k_free_end", "k_coin_rain",
+})
 
 
 def pack(file, name, scoping, kind, scalar_bytes):
     source = sources.setdefault(file, (original / file).read_text())
     symbol_name = scoping + name
+    initializer = rf"(?ms)^(?:alignas\(\d+\) )?(?P<link>inline |static )?(?:const |constexpr ){re.escape(kind)} {re.escape(name)}\[[^\]\n]*\]\s*=\s*\{{.*?^\}};"
+    if file == "audio_cues.cpp" and name in OPTIONAL_LEGACY_PCM:
+        # Newer Phoenix versions remove these five never-routed legacy banks.
+        # A source/ELF disagreement still means the release pair is invalid.
+        has_initializer = re.search(initializer, source) is not None
+        assert (symbol_name in symbols) == has_initializer, (file, name, "source/ELF mismatch")
+        if not has_initializer:
+            return
     contents = symbols[symbol_name]
     count, remainder = divmod(len(contents), scalar_bytes)
     assert count and not remainder, symbol_name
@@ -58,7 +69,6 @@ def pack(file, name, scoping, kind, scalar_bytes):
     assert restored == contents and len(packed) < len(contents), symbol_name
     index = len(assets)
     assets.append((symbol_name, packed, len(contents), flac))
-    initializer = rf"(?ms)^(?:alignas\(\d+\) )?(?P<link>inline |static )?(?:const |constexpr ){re.escape(kind)} {re.escape(name)}\[[^\]\n]*\]\s*=\s*\{{.*?^\}};"
     declaration = (
         f"const {kind} (&{name})[{count}] = dual_assets::array<{kind}, {count}>({index});"
     )
