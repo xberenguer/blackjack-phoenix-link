@@ -110,7 +110,7 @@ jobs:
           "$RUNNER_TEMP/bundle-tools/bin/python" tools/build-components.py \
             --phoenix-source sources/phoenix --blackjack-source sources/blackjack \
             --pio "$RUNNER_TEMP/bundle-tools/bin/pio" \
-            --work-dir "$RUNNER_TEMP/bundle-work" --output "$RUNNER_TEMP/components"
+            --work-dir "$RUNNER_TEMP/bundle-work" --output "$RUNNER_TEMP/components" --jobs 1
       - name: Check flash slots and create the release archive
         if: steps.sources.outputs.build == 'true'
         env:

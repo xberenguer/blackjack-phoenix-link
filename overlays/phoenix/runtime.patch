@@ -72,10 +72,7 @@
  #include <esp_heap_caps.h>
  #include <mbedtls/sha256.h>
  #include <atomic>
-@@ -41,7 +41,14 @@
- std::atomic<uint32_t> queuedFrames{0},loops{0},retries{0},underruns{0};
- std::atomic<uint32_t> maxPumpUs{0},maxWrapUs{0};
- std::atomic<uint32_t> rangeBegin{0},rangeEnd{0};
+@@ -43,4 +43,11 @@
 -uint8_t* compressed=nullptr;uint32_t fileBytes=0;
 +const uint8_t* compressed=nullptr;uint32_t fileBytes=0;
 +spi_flash_mmap_handle_t musicMapping=0;

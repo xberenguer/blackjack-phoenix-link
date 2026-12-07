@@ -28,14 +28,6 @@
         "reviewed_source_sha256": "b3284ecb6c2edf9b6ecc4faee9e960be65e0489035d2672accee1dfbf795c3fd",
         "reviewed_patched_sha256": "6f8453314dbc54a9642470b4d9a51b84dcd42672c9b975504e66f1e98a2b4de1"
       },
-      "src/canvas.rs": {
-        "reviewed_source_sha256": "aa0ebc692d9330deb20ffb5572f6cae7346ec9226dba615c0819ab9d94ceb564",
-        "reviewed_patched_sha256": "9c4163ecbb0070d44447663c7858e12f47e881518fec2e368ec1cdef39c60de5"
-      },
-      "src/render.rs": {
-        "reviewed_source_sha256": "e28cabcf99dae74813633657b0191895ae91c3aa1ba872f1f2501d1ea26f9efd",
-        "reviewed_patched_sha256": "5c3e804c91cbf37506efd8cdc7846769bce50d7a3e62664821f062571bfa6500"
-      },
       "firmware/tools/build.py": {
         "reviewed_source_sha256": "ad2c0048cf4a2fa8c17e5274e57f592a7ebbec340295c573c82a3f271dfeffee",
         "reviewed_patched_sha256": "d457c610aac2c8dece6d4126bd669a6f765b9ae81fd2ce51714089d0a5098f0d"

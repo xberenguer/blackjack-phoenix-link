@@ -110,28 +110,6 @@
      {
          return false;
      }
---- a/src/canvas.rs
-+++ b/src/canvas.rs
-@@ -5,7 +5,7 @@
- }
- pub const FELT: u16 = rgb(11, 0, 107);
- pub const PURPLE_BACKGROUND: u8 = 4;
--pub const BACKGROUND_NAMES: [&str; 4] = ["Black", "Blue", "Green", "Red"];
-+pub const BACKGROUND_NAMES: [&str; 5] = ["Black", "Blue", "Green", "Red", "Purple"];
- pub const fn background_color(index: u8) -> u16 {
-     match index {
-         1 => FELT,
---- a/src/render.rs
-+++ b/src/render.rs
-@@ -66,7 +66,7 @@
-     })
- }
- pub const MAGENTA_CARD_BACK: u8 = 4;
--pub const CARD_BACK_NAMES: [&str; 4] = ["Gold", "Red", "Blue", "Charcoal"];
-+pub const CARD_BACK_NAMES: [&str; 5] = ["Gold", "Red", "Blue", "Charcoal", "Magenta"];
- 
- /// Recolor only coloured ink. The cream paper, white border, lettering shapes
- /// and lattice geometry stay exactly the same; face sprites never use this.
 --- a/firmware/tools/build.py
 +++ b/firmware/tools/build.py
 @@ -164,7 +164,7 @@
